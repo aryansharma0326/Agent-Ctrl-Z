@@ -19,8 +19,21 @@ action_id, person, token = params.get("action", ""), params.get("who", ""), para
 conn = db.connect()
 action = db.get_action(conn, action_id) if action_id else None
 
+if not (action_id or person or token):
+    # Opened without a receipt link (e.g. from the sidebar): explain, don't alarm.
+    st.info("This page is for the people affected by an AI assistant's change. "
+            "It opens from the **Flag** link in the receipt email they get.")
+    st.markdown("- **Got a receipt?** Open the link from that email.\n"
+                "- **The owner?** Flags people send show up on the **flag inbox** and "
+                "**owner dashboard** pages.\n"
+                "- **Testing?** Have the agent change an event with someone else invited, "
+                "then open the link in their receipt.")
+    st.caption("Each link is signed for one person and one action, so nobody can flag "
+               "on someone else's behalf.")
+    st.stop()
 if not action or not valid_token(action_id, person, token):
-    st.error("This link isn't valid. Please open it straight from your receipt.")
+    st.error("This link isn't valid. It may have been changed or copied wrong. "
+             "Please open it straight from your receipt email.")
     st.stop()
 if person not in action.affected_people:
     st.error("This receipt isn't for you.")
