@@ -393,3 +393,15 @@ def test_emails_that_never_go_out_never_get_receipts(server, outbox, ending):
 def test_receipt_sender_only_starts_when_emails_can_be_tracked(monkeypatch):
     monkeypatch.delattr(mcp_server.email_tools, "email_status", raising=False)
     assert mcp_server.start_receipt_sender() is None
+
+
+def test_claude_is_told_to_give_a_self_contained_instruction():
+    """Receipts quote the instruction. In the live run the agent passed only "book them",
+    so people couldn't tell what had been asked. The server now tells Claude to quote
+    earlier messages when the last one only refers back."""
+    text = mcp_server.INSTRUCTIONS
+    assert "book them" in text and "make sense on its own" in text
+    assert "Never reword" in text
+    for tool in ("cancel_event", "update_event", "create_event", "send_email"):
+        doc = getattr(mcp_server, tool).__doc__
+        assert "complete enough to understand" in doc, tool
