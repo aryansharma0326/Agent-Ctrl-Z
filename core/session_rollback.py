@@ -157,6 +157,8 @@ class RollbackPlan:
                 f"({actions} agent action{'s' if actions != 1 else ''})")
         if self.skipped:
             text += f", skip {len(self.skipped)}"
+        if not self.people:
+            return text + ". Nobody needs to be told."
         return text + f" and tell {len(self.people)} people it's fixed."
 
     def to_dict(self) -> dict:
@@ -223,6 +225,8 @@ class RollbackReport:
             text += f", {len(self.failed)} failed"
         if self.skipped:
             text += f", skipped {len(self.skipped)}"
+        if not self.told_its_fixed:
+            return text + ". Nobody needed to be told."
         return text + f". Told {len(self.told_its_fixed)} people it's fixed."
 
     def to_dict(self) -> dict:
