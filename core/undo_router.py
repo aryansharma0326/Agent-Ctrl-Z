@@ -30,7 +30,7 @@ from datetime import datetime, timedelta, timezone
 from core.action_log import owner_email
 from core.receipts import describe, send_fixed_notices
 from core.times import parse_iso
-from google_tools import calendar_tools
+from google_tools import calendar_tools, email_tools
 from google_tools.undo_fixes import restore_calendar, undo_email
 from repair.group_repair import group_repair
 from shared import db
@@ -158,7 +158,7 @@ class UndoPlan:
     action_id: str
     can_undo: bool
     strategy: str              # exact_restore | group_repair | email_correction |
-                               # remove_created_event | none
+                               # already_unsent | remove_created_event | none
     explanation: str           # plain-English plan, safe to show the owner
     what_happened: str = ""    # e.g. "cancelled 'CS 598 demo prep' (Fri Nov 20, ...)"
     will_notify: list[str] = field(default_factory=list)
@@ -180,6 +180,36 @@ def plan_undo(conn, action_id: str) -> UndoPlan:
     return plan_for(action)
 
 
+NEVER_SENT = ("stopped", "expired")
+ON_HOLD = ("held", "awaiting_approval")
+
+
+def _email_status(email_id: str) -> str | None:
+    """Where an agent email is now (Visista's outbox), or None if that can't be told."""
+    check = getattr(email_tools, "email_status", None)
+    try:
+        return check(email_id) if callable(check) else None
+    except Exception:
+        return None
+
+
+def _email_plan(action: ActionRecord, what: str) -> UndoPlan:
+    """Undoing an email depends on whether it has gone out yet."""
+    status = _email_status(action.target_id)
+    if status in NEVER_SENT:
+        return UndoPlan(action.action_id, True, "already_unsent",
+                        "This email never went out (it was stopped, denied or nobody approved "
+                        "it in time), so there is nothing to undo and nobody to tell.", what)
+    if status in ON_HOLD:
+        return UndoPlan(action.action_id, True, "email_correction",
+                        "Stop the email before it goes out. Nobody has received it, so nobody "
+                        "needs to be told.", what)
+    people = action.affected_people
+    return UndoPlan(action.action_id, True, "email_correction",
+                    f"Stop the email if it is still being held; otherwise send a "
+                    f"correction to the {len(people)} people who got it.", what, people)
+
+
 def plan_for(action: ActionRecord) -> UndoPlan:
     """The plan for one action record, logged or combined (e.g. by session rollback).
     Doesn't look at the database. Never raises."""
@@ -187,9 +217,7 @@ def plan_for(action: ActionRecord) -> UndoPlan:
     what = describe(action)
     people = action.affected_people
     if action.tool == "email.send":
-        return UndoPlan(action_id, True, "email_correction",
-                        f"Stop the email if it is still being held; otherwise send a "
-                        f"correction to the {len(people)} people who got it.", what, people)
+        return _email_plan(action, what)
     if action.tool == "calendar.create_event":
         return UndoPlan(action_id, True, "remove_created_event",
                         "Remove the event the agent created.", what, people)
@@ -219,6 +247,11 @@ def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str]) -> Und
     try:
         if not plan.can_undo:
             return _fail(action.action_id, plan.explanation)
+        if plan.strategy == "already_unsent":
+            subject = (action.after or {}).get("subject") or "(no subject)"
+            return UndoResult(action.action_id, "email_unsent", True,
+                              f"The email '{subject}' never went out, so there was nothing "
+                              f"to undo.", [])
         if plan.strategy == "email_correction":
             return undo_email(action)
         if plan.strategy == "remove_created_event":
