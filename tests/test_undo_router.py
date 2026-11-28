@@ -229,3 +229,43 @@ def test_blank_and_missing_fields_are_not_an_edit():
     assert not r.edited_after_agent({**DEMO, "location": ""}, DEMO)
     assert r.edited_after_agent({**DEMO, "location": "CDS 701"}, DEMO)
     assert not r.edited_after_agent(None, DEMO)
+
+
+# ---------- emails that never went out, or haven't yet ----------
+
+@pytest.mark.parametrize("status", ["stopped", "expired"])
+def test_an_email_that_never_went_out_is_nothing_to_undo_not_a_failure(env, status):
+    env.mp.setattr(r.email_tools, "email_status", lambda i: status, raising=False)
+    rec = log(env.conn, "email.send", after={"id": "msg_1", "subject": "Meeting cancelled"},
+              target="msg_1")
+    plan = r.plan_undo(env.conn, rec.action_id)
+    assert plan.strategy == "already_unsent" and plan.will_notify == []
+    out = r.route_undo(env.conn, rec.action_id)
+    assert out.success and out.notify == [] and env.calls == []       # no fixer was called
+    assert "never went out" in out.details
+    assert db.get_action(env.conn, rec.action_id).status == "undone"
+
+
+@pytest.mark.parametrize("status", ["held", "awaiting_approval"])
+def test_stopping_a_held_email_promises_no_its_fixed_notes(env, status):
+    env.mp.setattr(r.email_tools, "email_status", lambda i: status, raising=False)
+    rec = log(env.conn, "email.send", after={"id": "msg_1"}, target="msg_1")
+    plan = r.plan_undo(env.conn, rec.action_id)
+    assert plan.strategy == "email_correction" and plan.will_notify == []
+    assert "Nobody has received it" in plan.explanation
+
+
+def test_a_sent_email_still_gets_a_correction_to_everyone(env):
+    env.mp.setattr(r.email_tools, "email_status", lambda i: "sent", raising=False)
+    rec = log(env.conn, "email.send", after={"id": "msg_1"}, target="msg_1")
+    plan = r.plan_undo(env.conn, rec.action_id)
+    assert plan.will_notify == ["aryan@test.com", "visista@test.com"]
+    assert r.route_undo(env.conn, rec.action_id).success and env.calls == ["email_correction"]
+
+
+def test_if_the_outbox_cant_be_checked_the_old_behaviour_stays(env):
+    def broken(i):
+        raise RuntimeError("outbox unavailable")
+    env.mp.setattr(r.email_tools, "email_status", broken, raising=False)
+    rec = log(env.conn, "email.send", after={"id": "msg_1"}, target="msg_1")
+    assert r.plan_undo(env.conn, rec.action_id).strategy == "email_correction"

@@ -244,3 +244,14 @@ def test_flaggers_are_passed_to_group_repair(cal, sent, monkeypatch):
                                    "attendees": ["aryan@test.com"]}
     s.run_rollback(cal.conn, s.plan_rollback(cal.conn, at(0), at(30)))
     assert seen["flagged_by"] == ["aryan@test.com"]
+
+
+def test_rollback_of_an_email_that_never_went_out_counts_as_done(cal, sent, monkeypatch):
+    monkeypatch.setattr(r.email_tools, "email_status", lambda i: "stopped", raising=False)
+    act(cal.conn, "email.send", "msg_1", None, {"id": "msg_1", "subject": "Meeting cancelled"}, 1,
+        people=[f"p{i}@x.com" for i in range(9)])
+    plan = s.plan_rollback(cal.conn, at(0), at(30))
+    assert plan.summary() == "Will undo 1 change (1 agent action). Nobody needs to be told."
+    report = s.run_rollback(cal.conn, plan)
+    assert report.failed == [] and len(report.undone) == 1 and cal.calls == []
+    assert report.summary() == "Undid 1 change. Nobody needed to be told."

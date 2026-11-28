@@ -23,6 +23,7 @@ WINDOWS = {"Last 15 minutes": 15, "Last hour": 60, "Last 3 hours": 180,
            "Today (last 24 hours)": 24 * 60, "This week": 7 * 24 * 60}
 STRATEGIES = {"exact_restore": "Put back exactly", "group_repair": "Least-disruptive repair",
               "email_correction": "Stop or correct the email",
+              "already_unsent": "Nothing to undo (the email never went out)",
               "remove_created_event": "Remove the event it created",
               NOTHING: "Nothing to do"}
 
