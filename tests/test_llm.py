@@ -60,3 +60,46 @@ def test_model_can_be_changed(monkeypatch):
     assert llm.model_name() == llm.DEFAULT_MODEL
     monkeypatch.setenv("LLM_MODEL", "qwen/qwen3-32b")
     assert llm.model_name() == "qwen/qwen3-32b"
+
+
+def http_error(code, retry_after=None):
+    import urllib.error
+    headers = {"Retry-After": retry_after} if retry_after else {}
+    return urllib.error.HTTPError(llm.URL, code, "error", headers, None)
+
+
+def test_rate_limits_are_retried_until_an_answer_comes(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    waits, calls = [], []
+    monkeypatch.setattr(llm.time, "sleep", waits.append)
+
+    def flaky(request, timeout):
+        calls.append(1)
+        if len(calls) < 3:
+            raise http_error(429, "1.5" if len(calls) == 1 else None)
+        return reply_with('{"label": "fine"}')(request, timeout)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", flaky)
+    assert llm.ask_json("s", "u") == {"label": "fine"}
+    assert waits == [1.5, 4.0]          # Retry-After first, then backoff (2 * 2**1)
+
+
+def test_retries_give_up_and_other_errors_are_not_retried(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    calls = []
+
+    def always(code):
+        def fail(request, timeout):
+            calls.append(code)
+            raise http_error(code)
+        return fail
+    monkeypatch.setattr(llm.urllib.request, "urlopen", always(429))
+    assert llm.ask_json("s", "u") is None and len(calls) == llm.RETRIES + 1
+    calls.clear()
+    monkeypatch.setattr(llm.urllib.request, "urlopen", always(401))   # bad key: no retry
+    assert llm.ask_json("s", "u") is None and calls == [401]
+
+
+def test_waits_are_capped(monkeypatch):
+    assert llm._wait(http_error(429, "999"), 0) == llm.MAX_WAIT_SECONDS
+    assert llm._wait(http_error(503), 10) == llm.MAX_WAIT_SECONDS
