@@ -158,13 +158,16 @@ def undo_email(action: ActionRecord) -> UndoResult:
                                  f"{' (it was still waiting for your approval)' if waiting else ''}. "
                                  "Nobody received it.")
 
+        # Never went out (denied, stopped earlier, or not approved in time): there is
+        # nothing to undo, and nobody to tell. That counts as done, not as a failure,
+        # so a roll back doesn't report it as failed or keep offering it.
         status = email_tools.email_status(email_id)
-        if status == "stopped":
-            return _email_result(action, "email_unsent", False,
-                                 f"The email '{subject}' was already stopped; it never went out.")
-        if status == "expired":
-            return _email_result(action, "email_unsent", False,
-                                 f"The email '{subject}' never went out: nobody approved it in time.")
+        if status in ("stopped", "expired"):
+            why = ("nobody approved it in time" if status == "expired"
+                   else "it was already stopped: you denied it or undid it earlier")
+            return _email_result(action, "email_unsent", True,
+                                 f"Nothing to undo: the email '{subject}' never went out "
+                                 f"({why}). Nobody received it.")
         if status == "sending":
             return _email_result(action, "email_correction", False,
                                  f"The email '{subject}' is being sent right now. "
