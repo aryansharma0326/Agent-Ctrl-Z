@@ -118,12 +118,16 @@ CSS = """
   box-sizing: border-box; gap: .8rem; padding: 1.15rem 1.3rem 1.3rem;
   background: var(--cz-card); border: 1px solid var(--cz-border);
   border-radius: var(--cz-radius); box-shadow: var(--cz-shadow); }
+[class*="st-key-cz-headline-"] [data-testid="stText"],
 [class*="st-key-cz-headline-"] p {
-  font-size: 1.15rem; line-height: 1.4; overflow-wrap: anywhere; }
+  font-size: 1.15rem; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+[class*="st-key-cz-flag-"] [data-testid="stText"] { font-weight: 600; }
 [class*="st-key-cz-panel-"] {
   box-sizing: border-box; height: 100%; gap: .2rem; padding: .7rem .9rem;
   background: var(--cz-inset); border: 1px solid var(--cz-border); border-radius: 10px; }
-[data-testid="stLayoutWrapper"]:has(> [class*="st-key-cz-panel-"]) { flex: 1 1 auto; }
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-cz-panel-"]),
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-cz-card-nav-"]) { flex: 1 1 auto; }
+[class*="st-key-cz-card-nav-"] { height: 100%; }
 [class*="st-key-cz-flag-"] {
   box-sizing: border-box; gap: .45rem; padding: .8rem .95rem .95rem; border-radius: 10px;
   background: color-mix(in srgb, var(--cz-accent) 8%, transparent);
@@ -176,8 +180,7 @@ CSS = """
   line-height: 1.15; letter-spacing: -.025em; text-wrap: balance; }
 .cz-hero-sub { margin-top: .6rem; max-width: 62ch; font-size: 1.08rem; line-height: 1.55;
   color: var(--cz-muted); }
-.cz-steps { display: grid; gap: .85rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); }
+.cz-steps { display: grid; gap: .85rem; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .cz-step { padding: 1rem 1.1rem; background: var(--cz-card); color: var(--cz-text);
   border: 1px solid var(--cz-border); border-radius: var(--cz-radius); }
 .cz-step-no { display: inline-grid; place-items: center; width: 1.7rem; height: 1.7rem;
@@ -185,6 +188,13 @@ CSS = """
   color: var(--cz-on-accent); background: var(--cz-accent); }
 .cz-step-title { margin: .6rem 0 .25rem; font-weight: 700; line-height: 1.3; }
 .cz-step-text { font-size: .9rem; line-height: 1.5; color: var(--cz-muted); }
+@media (max-width: 1200px) {          /* one list instead of a row with a leftover step */
+  .cz-steps { grid-template-columns: minmax(0, 1fr); }
+  .cz-step { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .9rem; }
+  .cz-step-no { grid-row: span 2; }
+  .cz-step-title { margin: 0 0 .15rem; }
+}
+@media (max-width: 640px) { .cz-hero { padding: 1.35rem; } }
 """
 
 
@@ -264,7 +274,8 @@ def card(key: object):
 
 
 def headline(key: object):
-    """Container for a card's one-line summary."""
+    """Container for a card's one-line summary. Use st.text for titles that came from
+    data: markdown turns web and email addresses into links, even escaped ones."""
     return st.container(key=f"cz-headline-{key}")
 
 

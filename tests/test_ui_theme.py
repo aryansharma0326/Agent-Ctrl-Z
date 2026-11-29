@@ -1,11 +1,19 @@
 """OWNER: Aryan. Tests for ui_theme.py: labels can't inject anything, and the styles
 never hide the sidebar or the button that reopens it."""
 import re
+from pathlib import Path
 
 import pytest
+from streamlit.testing.v1 import AppTest
 
 import ui_theme as ui
 from repair.blast_radius import TIERS as BLAST_TIERS
+from repair.dashboard_helpers import (escape_markdown, high_blast_radius_count, load_items,
+                                      short_time)
+from shared import db
+from shared.models import ActionRecord, Flag
+
+REPO = Path(__file__).resolve().parent.parent
 
 HOSTILE = [
     "<script>alert(1)</script>",
@@ -61,3 +69,72 @@ def test_styles_never_touch_the_header_toolbar_or_sidebar():
     for hide in (r"display:\s*none", r"visibility:\s*hidden", r"position:\s*fixed"):
         assert not re.search(hide, ui.CSS)
     assert "</" not in ui.CSS and "http" not in ui.CSS      # no early </style>, no downloads
+
+
+# ---------- the pages ----------
+
+EVENT = {"id": "e1", "summary": "Pay at https://evil.example <b>now</b>",
+         "start": "2030-03-04T10:00", "end": "2030-03-04T11:00",
+         "attendees": ["varuni@test.com", "ceo@partner.org", "vp@partner.org"]}
+
+
+@pytest.fixture
+def conn(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DEFAULT_DB", tmp_path / "t.db")
+    monkeypatch.setenv("OWNER_EMAIL", "varuni@test.com")
+    monkeypatch.setenv("CTRLZ_OWNER_EMAIL", "varuni@test.com")
+    monkeypatch.delenv("USE_REAL_GOOGLE", raising=False)
+    return db.connect()
+
+
+def flagged_cancel(conn, timestamp="2030-03-04T09:00:00-05:00", **extra):
+    a = ActionRecord(tool="calendar.cancel_event", target_id="e1", before=EVENT, after=None,
+                     affected_people=["ceo@partner.org"], instruction="Clear Monday",
+                     status="flagged", timestamp=timestamp, **extra)
+    db.save_action(conn, a)
+    db.save_flag(conn, Flag(a.action_id, "ceo@partner.org", "put it back"))
+    return a
+
+
+def test_home_page_shows_the_mode_and_the_five_steps(conn):
+    at = AppTest.from_file(str(REPO / "app.py"), default_timeout=30).run()
+    assert not at.exception
+    shown = " ".join(m.value for m in at.main.markdown)
+    assert "Demo mode" in shown and shown.count('class="cz-step"') == 5
+
+
+def linkable(markdown):
+    """What Streamlit would turn into a link once the escapes are removed."""
+    return re.search(r"https?://|www\.", markdown.replace("\\", ""), re.IGNORECASE)
+
+
+@pytest.mark.parametrize("text", ["see https://evil.example", "HTTP://EVIL.example",
+                                  "www.evil.example", "WwW.evil.example/a?b=c"])
+def test_escaped_web_addresses_can_not_become_links(text):
+    assert linkable(text) and not linkable(escape_markdown(text))
+
+
+def test_a_web_address_in_an_event_title_is_never_a_link_on_the_dashboard(conn):
+    flagged_cancel(conn)
+    at = AppTest.from_file(str(REPO / "pages" / "2_owner_dashboard.py"),
+                           default_timeout=60).run()
+    assert not at.exception
+    shown = [x.value for x in [*at.markdown, *at.caption, *at.success, *at.error]]
+    assert any("evil" in v for v in shown)               # the repair preview names the event
+    assert not any(linkable(v) for v in shown)
+    assert any(t.value.startswith("Cancelled an event: Pay at") for t in at.text)
+
+
+def test_high_blast_radius_count_only_counts_actions_waiting_for_review(conn):
+    a = flagged_cancel(conn)                                 # 2 external, 3 people, 1 hour away
+    flagged_cancel(conn, timestamp="not a time")             # can't be scored: left out
+    assert high_blast_radius_count(load_items(conn)) == 1
+    db.set_action_status(conn, a.action_id, "undone")
+    assert high_blast_radius_count(load_items(conn)) == 0
+
+
+@pytest.mark.parametrize("stamp,shown", [
+    ("2026-11-29T01:40:32+00:00", "Nov 28, 8:40 PM"), ("2026-11-28T00:05", "Nov 28, 12:05 AM"),
+    ("garbage", "garbage"), (None, "")])
+def test_short_time(stamp, shown):
+    assert short_time(stamp) == shown
