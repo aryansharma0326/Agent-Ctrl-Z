@@ -189,7 +189,18 @@ def test_undo_after_it_expired_says_it_never_went_out():
     after = email_tools.email_send(CLASS_LIST, "Meeting cancelled", "b")["after"]
     email_tools.release_held_emails(now=_later(minutes=31))
     r = undo_email(_action(after))
-    assert not r.success and "nobody approved it in time" in r.details
+    assert r.success and r.fix_type == "email_unsent" and r.notify == []
+    assert "never went out" in r.details and "nobody approved it in time" in r.details
+    assert _agent_emails_sent() == []
+
+
+def test_undo_after_the_owner_denied_it_is_nothing_to_undo():
+    after = email_tools.email_send(CLASS_LIST, "Meeting cancelled", "b")["after"]
+    assert email_tools.deny_email(after["id"])
+    r = undo_email(_action(after))
+    assert r.success and r.fix_type == "email_unsent" and r.notify == []
+    assert "Nothing to undo" in r.details and "you denied it" in r.details
+    assert _agent_emails_sent() == []
 
 
 # ---------- the owner's approval desk ----------
@@ -210,3 +221,21 @@ def test_approvals_command_lists_approves_and_denies(monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["approvals", "deny", second["id"]])
     with pytest.raises(SystemExit, match="isn't waiting for approval"):
         approvals.main()
+
+def test_rolling_back_a_denied_email_is_done_and_tells_nobody(tmp_path):
+    """Seen live on Nov 28: the owner denied the class email, then Roll back said
+    '1 failed'. A denied email never went out, so roll back has nothing to do."""
+    from core import session_rollback
+    from shared import db
+    after = email_tools.email_send(CLASS_LIST, "Meeting cancelled", "b")["after"]
+    assert email_tools.deny_email(after["id"])
+    conn = db.connect(tmp_path / "undo.db")
+    action = _action(after)
+    action.timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    db.save_action(conn, action)
+    since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
+    report = session_rollback.run_rollback(conn, session_rollback.plan_rollback(conn, since))
+    assert report.failed == [] and len(report.undone) == 1
+    assert "never went out" in report.undone[0]["details"]
+    assert report.told_its_fixed == [] and _agent_emails_sent() == []
+    assert db.get_action(conn, action.action_id).status == "undone"
