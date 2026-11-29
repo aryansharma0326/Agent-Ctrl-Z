@@ -3,3 +3,6 @@ streamlit
 pytest
 google-api-python-client
 google-auth-oauthlib
+fastapi
+uvicorn
+httpx
