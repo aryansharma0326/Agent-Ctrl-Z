@@ -72,6 +72,11 @@ CSS = """
 [class*="st-key-cz-header"] [data-testid="stHeading"] [data-testid="stMarkdownContainer"] {
   margin-bottom: 0; }
 
+/* Streamlit fades captions to 60%; use our readable muted colour instead */
+[data-testid="stMain"] [data-testid="stCaptionContainer"],
+[data-testid="stMain"] [data-testid="stCaptionContainer"] p {
+  color: var(--cz-muted); opacity: 1; }
+
 /* page header */
 [class*="st-key-cz-header"] { gap: .35rem; padding-bottom: .5rem; }
 [class*="st-key-cz-header"] h1 { font-size: 2.1rem; padding: 0; }
@@ -110,7 +115,7 @@ CSS = """
 [class*="st-key-cz-kpis"] [data-testid="stMetricValue"], .cz-kpi-value {
   font-size: 2rem; font-weight: 700; line-height: 1.5; padding: 0;
   color: var(--cz-text); font-variant-numeric: tabular-nums; }
-.cz-kpi-label { min-height: 1.5rem; }        /* same height as st.metric's label */
+.cz-kpi-label { line-height: 1.5rem; }       /* same height as st.metric's label */
 .cz-kpi.cz-red .cz-kpi-value { color: light-dark(#B91C1C, #FCA5A5); }
 
 /* cards, inner panels and the flag callout */
@@ -194,7 +199,11 @@ CSS = """
   .cz-step-no { grid-row: span 2; }
   .cz-step-title { margin: 0 0 .15rem; }
 }
-@media (max-width: 640px) { .cz-hero { padding: 1.35rem; } }
+@media (max-width: 640px) {
+  .cz-hero { padding: 1.35rem; }
+  [class*="st-key-cz-kpis"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [class*="st-key-cz-kpis"] > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
 """
 
 
