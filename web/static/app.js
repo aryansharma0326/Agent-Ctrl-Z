@@ -73,8 +73,11 @@ function toast(msg) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
 }
 async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, credentials: "same-origin", ...opts });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith("/api/login") && location.pathname !== "/signin" && !location.pathname.startsWith("/receipt_flag")) {
+    go("/signin?next=" + encodeURIComponent(location.pathname)); throw new Error("Please sign in first.");
+  }
   if (!res.ok) throw new Error(data.detail || "Something went wrong. Try again.");
   return data;
 }
@@ -108,7 +111,7 @@ document.addEventListener("click", e => {
 window.addEventListener("popstate", render);
 
 const NAV = [
-  ["/", "home", "Home"],
+  ["/overview", "home", "Overview"],
   ["/attention", "look", "Needs a look"],
   ["/activity", "list", "Activity"],
   ["/undo-all", "rewind", "Undo everything"],
@@ -121,7 +124,7 @@ function shell(content) {
   const counts = o ? o.counts : {};
   const nav = h("nav", { class: "nav", "aria-label": "Main" }, NAV.map(([href, ic, label]) => {
     const n = href === "/attention" ? counts.attention : href === "/emails" ? counts.emails_waiting : 0;
-    const current = href === "/" ? path === "/" : path.startsWith(href);
+    const current = path.startsWith(href);
     return h("a", { href, "data-link": true, "aria-current": current ? "page" : false },
       icon(ic), h("span", { class: "label" }, label), n ? h("span", { class: "count" }, n) : null);
   }));
@@ -129,14 +132,20 @@ function shell(content) {
     h("div", { class: "me" }, avatar(o.owner), h("div", {}, h("div", {}, o.owner.name), h("div", { class: "faint" }, o.owner.email))),
     h("div", { class: "mode" }, o.demo ? [h("b", {}, "Demo mode. "), "Pretend calendar and email, nothing real is sent. "] : [h("b", {}, "Live. "), "Connected to the real Google account. "],
       o.ai_reads_flags ? "An AI reads what people write." : "Notes are sorted by simple rules.",
-      o.demo ? h("div", { style: "margin-top:8px" }, h("button", { class: "linkbtn", onclick: resetDemo }, "Start the demo over")) : null)) : null;
+      o.demo ? h("div", { style: "margin-top:8px" }, h("button", { class: "linkbtn", onclick: resetDemo }, "Start the demo over")) : null),
+    h("div", { class: "btns" }, h("a", { class: "linkbtn", href: "/", "data-link": true }, "About Ctrl-Z"),
+      h("button", { class: "linkbtn", onclick: signOut }, "Sign out"))) : null;
   return h("div", { class: "shell" },
     h("aside", { class: "side" },
-      h("a", { class: "brand", href: "/", "data-link": true },
+      h("a", { class: "brand", href: "/overview", "data-link": true },
         h("span", { class: "keys" }, h("span", { class: "key" }, "Ctrl"), h("span", { class: "key z" }, "Z")),
         h("span", {}, h("div", { class: "brand-name" }, "Ctrl-Z"), h("div", { class: "brand-sub" }, "Undo for your AI assistant"))),
       nav, foot),
     h("main", { id: "main" }, content));
+}
+async function signOut() {
+  await api("/api/logout", { method: "POST" }).catch(() => null);
+  state.overview = null; state.session = null; go("/"); toast("Signed out");
 }
 async function resetDemo() {
   if (!confirm("Start the demo over? This brings back the example situations.")) return;
@@ -148,11 +157,15 @@ async function render() {
   const app = document.getElementById("app");
   const path = location.pathname;
   if (path.startsWith("/receipt_flag")) { app.replaceChildren(await receiptPage()); return; }
+  state.session = await api("/api/session").catch(() => ({ signed_in: false }));
+  if (path === "/") { app.replaceChildren(landingPage()); document.title = "Ctrl-Z · Undo for your AI assistant"; return; }
+  if (path === "/signin") { app.replaceChildren(signInPage()); document.title = "Sign in · Ctrl-Z"; return; }
+  if (!state.session.signed_in) { history.replaceState({}, "", "/signin?next=" + encodeURIComponent(path)); return render(); }
   if (!state.overview) state.overview = await api("/api/overview").catch(() => null);
   app.replaceChildren(shell(h("div", { class: "loading" }, "Loading…")));
   let page;
   try {
-    if (path === "/") page = await homePage();
+    if (path === "/overview") page = await homePage();
     else if (path === "/attention") page = await attentionPage();
     else if (path.startsWith("/activity/")) page = await detailPage(decodeURIComponent(path.split("/")[2]));
     else if (path === "/activity") page = await activityPage();
@@ -182,10 +195,7 @@ async function homePage() {
       items.length > 2 ? h("p", { style: "margin-top:14px" }, h("a", { href: "/attention", "data-link": true }, `See all ${items.length}`)) : null) : null,
     h("section", {}, h("h2", {}, "What your assistant did recently"), rows(o.recent),
       h("p", { style: "margin-top:14px" }, h("a", { href: "/activity", "data-link": true }, "See all activity"))),
-    h("section", {}, h("h2", {}, "How Ctrl-Z works"),
-      h("div", { class: "card" }, h("p", { class: "muted", style: "max-width:68ch" },
-        "Your AI assistant changes your calendar and sends email for you. Every time it does, Ctrl-Z keeps a copy of how things were, and tells everyone affected. ",
-        "If something looks wrong to them, they can say so in one click. You see it here, and you can undo it safely. Everyone involved is told once it's fixed."))));
+    h("p", { class: "faint", style: "margin-top:28px" }, "New here? ", h("a", { href: "/", "data-link": true }, "See how Ctrl-Z works")));
 }
 
 /* ---------- Needs a look ---------- */
@@ -358,6 +368,101 @@ async function choose(card, id, decision) {
     toast(decision === "approve" ? "Sent" : "Not sent");
   } catch (err) { card.append(h("div", { class: "done-note bad" }, err.message)); }
 }
+
+/* ---------- Landing page (public) ---------- */
+function brandEl(sub) {
+  return h("span", { class: "brand" }, h("span", { class: "keys" }, h("span", { class: "key" }, "Ctrl"), h("span", { class: "key z" }, "Z")),
+    h("span", {}, h("div", { class: "brand-name" }, "Ctrl-Z"), sub ? h("div", { class: "brand-sub" }, sub) : null));
+}
+function landingPage() {
+  const inside = state.session && state.session.signed_in;
+  const target = inside ? "/overview" : "/signin";
+  const step = (n, title, text) => h("div", { class: "stepc" }, h("span", { class: "stepn" }, n), h("h3", {}, title), h("p", {}, text));
+  const feature = (href, ic, title, text) => h("a", { class: "feature", href, "data-link": true },
+    h("span", { class: `icon-badge ${ic === "mail" ? "email" : ""}` }, icon(ic)), h("div", {}, h("h3", {}, title), h("p", {}, text)));
+  const safe = (title, text) => h("div", {}, icon("check"), h("div", {}, h("b", {}, title), h("p", {}, text)));
+  return h("div", { class: "land" },
+    h("header", { class: "topbar" }, h("div", { class: "topbar-in" }, h("a", { href: "/", "data-link": true, style: "text-decoration:none" }, brandEl()),
+      h("nav", {}, h("a", { class: "hide-sm", href: "#how" }, "How it works"), h("a", { class: "hide-sm", href: "#safe" }, "Safety"),
+        h("a", { class: "btn btn-primary", href: target, "data-link": true }, inside ? "Open my dashboard" : "Sign in")))),
+    h("div", { class: "wrap" },
+      h("section", { class: "l-hero" },
+        h("div", {},
+          h("h1", {}, "An undo button for your AI assistant."),
+          h("p", { class: "lead" }, "AI assistants now move meetings and send email for you, and sometimes they get it wrong. Ctrl-Z keeps track of every change, tells the people it affects, and lets you take it back safely."),
+          h("div", { class: "btns" }, h("a", { class: "btn btn-primary btn-lg", href: target, "data-link": true }, inside ? "Open my dashboard" : "Get started"),
+            h("a", { class: "btn btn-quiet btn-lg", href: "#how" }, "See how it works"))),
+        h("div", { class: "story", role: "img", "aria-label": "An example: the assistant cancels demo prep, Aryan says he still needs it, and you undo it." },
+          h("div", { class: "card s1" }, h("div", { class: "tag" }, "You ask your assistant to clear your Friday"),
+            h("div", { class: "tile" }, calTile("Fri Dec 4, 3:00 PM", "gone"), h("div", { class: "what" }, h("b", {}, "It cancels CS 598 demo prep too"), h("span", { class: "muted" }, "Aryan and Visista get a short email")))),
+          h("div", { class: "card s2" }, h("div", { class: "tag" }, "Aryan replies"),
+            h("div", { class: "voice" }, avatar({ name: "Aryan", email: "aryan" }), h("div", { class: "body" }, h("div", { class: "row" }, h("b", {}, "Aryan"), chip("Still needed", "danger")), h("span", { class: "muted" }, "We still need this before the demo!")))),
+          h("div", { class: "card s3" }, h("div", { class: "tag" }, "You press Undo"),
+            h("div", { class: "done-note" }, h("b", {}, "Back on the calendar. "), "Aryan and Visista are told it's fixed."))))),
+    h("section", { class: "l-section white" }, h("div", { class: "wrap problem" },
+      h("div", {}, h("h2", {}, "The person who notices the mistake usually isn't you."),
+        h("p", { class: "intro" }, "When your assistant changes something shared, like a team meeting or an email to a group, the other people know things you don't: that they still need that meeting, or that the new time clashes with their class. Ctrl-Z gives them a simple way to tell you.")),
+      h("div", { class: "quote-card" },
+        h("p", {}, h("b", {}, "In our tests, "), "people checking their own assistant's work caught 7 out of 10 mistakes."),
+        h("p", {}, "When the people affected could reply too, ", h("b", {}, "all 10 were caught"), ", with no false alarms.")))),
+    h("section", { class: "l-section", id: "how" }, h("div", { class: "wrap" },
+      h("h2", {}, "How it works"),
+      h("p", { class: "intro" }, "You don't need to do anything differently. Keep asking your assistant for help as usual."),
+      h("div", { class: "steps" },
+        step(1, "Your assistant makes a change", "It moves a meeting, cancels one, or sends an email. Ctrl-Z quietly saves how things were before."),
+        step(2, "Everyone affected is told", "Each person gets a short email: what changed, what you asked for, and a private link to reply."),
+        step(3, "They tell you if it's wrong", "One tap, like “I still need this”. Ctrl-Z reads the replies and suggests what to do."),
+        step(4, "You undo it safely", "One click puts it back, or finds a new time that works for everyone. They're told it's fixed.")))),
+    h("section", { class: "l-section white" }, h("div", { class: "wrap" },
+      h("h2", {}, "Everything in one place"),
+      h("div", { class: "features" },
+        feature("/attention", "look", "Needs a look", "Changes someone said might be wrong, with what they said and what we suggest."),
+        feature("/activity", "list", "Activity", "Everything your assistant did, with a before-and-after for each change."),
+        feature("/undo-all", "rewind", "Undo everything", "Had a bad morning? Take back everything from the last hour in one go."),
+        feature("/emails", "mail", "Emails to approve", "Risky emails, like ones to lots of strangers, wait for your OK first.")))),
+    h("section", { class: "l-section", id: "safe" }, h("div", { class: "wrap" },
+      h("h2", {}, "Built to be careful"),
+      h("div", { class: "safety" },
+        safe("Nothing changes without you", "You see exactly what an undo will do before it happens."),
+        safe("Other people's edits are left alone", "If someone changed a meeting after your assistant, Ctrl-Z won't overwrite it."),
+        safe("Replies can't trick the AI", "Messages that look like instructions are set aside and never read by an AI."),
+        safe("Links can't be faked", "Each reply link works for one person and one change only.")))),
+    h("div", { class: "wrap" }, h("div", { class: "cta" },
+      h("div", {}, h("h2", {}, "See what your assistant did today."), h("p", {}, "Review changes, read replies and undo anything that went wrong.")),
+      h("a", { class: "btn btn-primary btn-lg", href: target, "data-link": true }, inside ? "Open my dashboard" : "Sign in")),
+      h("footer", { class: "l-foot" }, "Got an email from Ctrl-Z about a change? Use the link in that email to reply. You don't need an account.", h("br"),
+        "Built by Aryan, Varuni and Visista for CS 598 at Boston University.")));
+}
+
+/* ---------- Sign in ---------- */
+function signInPage() {
+  const s = state.session || {};
+  const raw = new URLSearchParams(location.search).get("next") || "/overview";
+  const next = raw.startsWith("/") && !raw.startsWith("//") && raw !== "/signin" ? raw : "/overview";
+  if (s.signed_in) { setTimeout(() => go(next)); return h("div"); }
+  const input = h("input", { type: "password", id: "pw", autocomplete: "current-password" });
+  const err = h("p", { class: "err", role: "alert" });
+  input.addEventListener("input", () => err.textContent = "");
+  const form = h("form", { class: "card", novalidate: true, onsubmit: async e => {
+      e.preventDefault();
+      if (!input.value) { err.textContent = "Enter your password."; return; }
+      try { await api("/api/login", { method: "POST", body: JSON.stringify({ password: input.value }) });
+        state.overview = null; go(next);
+      } catch (x) { err.textContent = x.message; input.select(); }
+    } },
+    h("h1", {}, "Sign in"),
+    h("p", { class: "muted" }, "Review what your assistant did and undo changes."),
+    s.can_sign_in === false ? h("div", { class: "done-note bad" }, "Sign-in isn't set up yet. Add APP_PASSWORD to the .env file and restart.") : null,
+    s.demo_password ? h("div", { class: "hint" }, "Demo mode: the password is ", h("b", {}, s.demo_password), ".") : null,
+    h("div", {}, h("label", { for: "pw" }, "Password"), input), err,
+    h("button", { class: "btn btn-primary btn-lg", type: "submit" }, "Sign in"));
+  setTimeout(() => input.focus());
+  return h("div", { class: "receipt-wrap" }, h("div", { class: "receipt signin" },
+    h("a", { href: "/", "data-link": true, style: "text-decoration:none" }, brandEl("Undo for your AI assistant")),
+    form,
+    h("p", { class: "faint" }, "Got an email about a change? Use the link in that email instead. You don't need to sign in.")));
+}
+
 
 /* ---------- Receipt page, for the people affected ---------- */
 const REASONS = ["I still need this", "It clashes with something I have", "The time doesn't work for me", "I shouldn't be included", "Something else is wrong"];
