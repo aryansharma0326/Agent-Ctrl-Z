@@ -210,3 +210,10 @@ def test_failed_receipts_are_reported_with_the_reason(monkeypatch):
     assert [r["to"] for r in sent] == ["aryan@test.com"]
     assert "localhost" in not_sent["visista@test.com"]
     assert [r["to"] for r in rc.send_receipts(action)] == ["aryan@test.com"]
+
+
+def test_owner_screens_say_sent_an_email_not_sent_you_an_email():
+    email = ActionRecord(tool="email.send", target_id="m1", before=None,
+                         after={"subject": "Meeting cancelled"}, affected_people=[], instruction="x")
+    assert rc.describe(email) == "sent you an email: 'Meeting cancelled'"            # receipts
+    assert rc.describe(email, for_owner=True) == "sent an email: 'Meeting cancelled'"  # owner

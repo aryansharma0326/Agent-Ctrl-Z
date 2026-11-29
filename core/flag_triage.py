@@ -314,7 +314,7 @@ def triage_action(conn, action_id: str, use_model: bool | None = None,
     if action is None:
         return None
     now = now or datetime.now(timezone.utc)
-    what = describe(action)
+    what = describe(action, for_owner=True)
 
     newest: dict[str, TriagedFlag] = {}           # a person's latest flag replaces earlier ones
     for f in db.list_flags(conn):

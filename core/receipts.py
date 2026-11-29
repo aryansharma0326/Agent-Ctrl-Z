@@ -106,9 +106,14 @@ def _when(event: dict) -> str:
     return f"{start:%a %b} {start.day}, {_clock(start)}–{_clock(end)}{_zone(start)}"
 
 
-def describe(action: ActionRecord) -> str:
-    """One line saying what the agent did, e.g. cancelled 'Demo prep' (Fri Nov 20, 3:00 PM–4:00 PM)."""
-    verb = VERBS.get(action.tool, action.tool)
+OWNER_VERBS = {**VERBS, "email.send": "sent an email:"}
+
+
+def describe(action: ActionRecord, for_owner: bool = False) -> str:
+    """One line saying what the agent did, e.g. cancelled 'Demo prep' (Fri Nov 20, 3:00 PM–4:00 PM).
+    Receipts speak to the person affected ("sent you an email"); for_owner=True is for the
+    owner's own screens and for Claude ("sent an email")."""
+    verb = (OWNER_VERBS if for_owner else VERBS).get(action.tool, action.tool)
     if action.tool == "email.send":
         return f"{verb} '{(action.after or {}).get('subject', '(no subject)')}'"
     event = action.before or action.after or {}

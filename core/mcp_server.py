@@ -274,7 +274,7 @@ def recent_actions(search: str = "", limit: int = 10, include_undone: bool = Fal
     for a in reversed(db.list_actions(conn)):
         if a.status == "undone" and not include_undone:
             continue
-        what = describe(a)
+        what = describe(a, for_owner=True)
         haystack = f"{what} {a.instruction} {a.tool} {a.target_id}".lower()
         if words and not all(w in haystack for w in words):
             continue

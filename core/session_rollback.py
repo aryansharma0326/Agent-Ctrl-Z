@@ -189,7 +189,7 @@ def plan_rollback(conn, since: str, until: str | None = None) -> RollbackPlan:
     until = until or datetime.now(timezone.utc).isoformat(timespec="seconds")
     steps = []
     for change in net_changes(actions_between(conn, since, until)):
-        what = " then ".join(describe(a) for a in change.actions)
+        what = " then ".join(describe(a, for_owner=True) for a in change.actions)
         if change.record is None:
             steps.append(RollbackStep(
                 change.target_id, change.action_ids, what, NOTHING,

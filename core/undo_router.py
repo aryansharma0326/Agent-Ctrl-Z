@@ -176,7 +176,7 @@ def plan_undo(conn, action_id: str) -> UndoPlan:
     if action.status == "undone":
         return UndoPlan(action_id, False, "none",
                         "This action was already undone, so there is nothing to do.",
-                        describe(action))
+                        describe(action, for_owner=True))
     return plan_for(action)
 
 
@@ -214,7 +214,7 @@ def plan_for(action: ActionRecord) -> UndoPlan:
     """The plan for one action record, logged or combined (e.g. by session rollback).
     Doesn't look at the database. Never raises."""
     action_id = action.action_id
-    what = describe(action)
+    what = describe(action, for_owner=True)
     people = action.affected_people
     if action.tool == "email.send":
         return _email_plan(action, what)
