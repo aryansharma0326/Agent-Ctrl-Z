@@ -246,3 +246,23 @@ main{margin:0 auto;max-width:1120px}
   .topbar nav a.hide-sm{display:none}
   .wrap,.topbar-in{padding-left:20px;padding-right:20px}
 }
+
+/* use wide screens: two columns instead of empty margins */
+main{max-width:1480px;padding:40px 48px 80px}
+.with-rail{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:28px;align-items:start}
+.rail{display:flex;flex-direction:column;gap:18px;position:sticky;top:24px}
+.rail .card{padding:20px 22px}
+.rail h2{font-size:1.05rem;margin-bottom:12px}
+.glance{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:var(--paper);border-radius:var(--r-md);padding:12px 14px;text-decoration:none;color:var(--ink);display:flex;flex-direction:column;gap:2px}
+a.stat:hover{background:var(--violet-soft)}
+.stat b{font-family:var(--display);font-size:1.7rem;line-height:1.1}
+.stat span{font-size:.85rem;color:var(--ink-2)}
+.mini{display:flex;flex-direction:column}
+.mini a{display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line);text-decoration:none;color:var(--ink);font-size:.92rem}
+.mini a:first-child{border-top:0;padding-top:0}
+.mini .icon-badge{width:30px;height:30px;border-radius:9px}.mini .icon-badge svg{width:16px;height:16px}
+.cards-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(520px,1fr));gap:20px;align-items:start}
+.page-head p{max-width:72ch}
+@media (max-width:1180px){.with-rail{grid-template-columns:1fr}.rail{position:static}}
+@media (max-width:700px){.cards-grid{grid-template-columns:1fr}main{padding:24px 18px 60px}}

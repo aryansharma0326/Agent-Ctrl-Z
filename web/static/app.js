@@ -186,16 +186,28 @@ async function homePage() {
   const status = c.attention
     ? [h("span", { class: "status-dot", style: "background:var(--amber)" }), `${c.attention} ${c.attention === 1 ? "change needs" : "changes need"} a look. People affected by your assistant said something seems wrong.`]
     : [h("span", { class: "status-dot", style: "background:var(--green)" }), "Nothing needs your attention. Your assistant's changes look fine to everyone involved."];
+  const stat = (n, label, href) => h(href ? "a" : "div", { class: "stat", href, "data-link": href ? true : false }, h("b", {}, n), h("span", {}, label));
+  const rail = h("aside", { class: "rail" },
+    h("div", { class: "card" }, h("h2", {}, "At a glance"),
+      h("div", { class: "glance" },
+        stat(c.attention, "need a look", "/attention"), stat(c.emails_waiting, "emails waiting", "/emails"),
+        stat(c.this_week, "changes this week", "/activity"), stat(c.undone, "undone"))),
+    h("div", { class: "card" }, h("h2", {}, "Recent activity"),
+      h("div", { class: "mini" }, o.recent.slice(0, 5).map(a => h("a", { href: `/activity/${encodeURIComponent(a.id)}`, "data-link": true },
+        h("span", { class: `icon-badge ${a.icon === "email" ? "email" : ""}` }, icon(a.icon)),
+        h("span", {}, a.sentence.replace(/^Your assistant /, "").replace(/^./, x => x.toUpperCase()), h("br"), h("span", { class: "faint" }, ago(a.time)))))),
+      h("p", { style: "margin-top:12px" }, h("a", { href: "/activity", "data-link": true }, "See all activity"))),
+    h("p", { class: "faint" }, "New here? ", h("a", { href: "/", "data-link": true }, "See how Ctrl-Z works")));
+  const mainCol = h("div", {},
+    items.length ? h("div", { class: "stack" }, items.slice(0, 3).map(it => attentionCard(it)),
+      items.length > 3 ? h("p", {}, h("a", { href: "/attention", "data-link": true }, `See all ${items.length} that need a look`)) : null)
+      : h("div", { class: "card empty" }, icon("check"), h("div", {}, h("h3", {}, "You're all caught up"), h("p", { class: "muted" }, "Nobody has raised a problem with anything your assistant did."))));
   return h("div", {},
     h("div", { class: "hero" },
       h("h1", {}, `${greeting()}, ${o.owner.name.split(" ")[0]}.`),
       h("p", { class: "status" }, status),
-      c.emails_waiting ? h("p", { class: "muted" }, `${c.emails_waiting} email${c.emails_waiting > 1 ? "s are" : " is"} waiting for your OK before it goes out. `, h("a", { href: "/emails", "data-link": true }, "Review emails")) : null),
-    items.length ? h("section", {}, h("h2", {}, "Needs a look"), h("div", { class: "stack" }, items.slice(0, 2).map(it => attentionCard(it))),
-      items.length > 2 ? h("p", { style: "margin-top:14px" }, h("a", { href: "/attention", "data-link": true }, `See all ${items.length}`)) : null) : null,
-    h("section", {}, h("h2", {}, "What your assistant did recently"), rows(o.recent),
-      h("p", { style: "margin-top:14px" }, h("a", { href: "/activity", "data-link": true }, "See all activity"))),
-    h("p", { class: "faint", style: "margin-top:28px" }, "New here? ", h("a", { href: "/", "data-link": true }, "See how Ctrl-Z works")));
+      c.emails_waiting ? h("p", { class: "muted" }, `${c.emails_waiting} email${c.emails_waiting > 1 ? "s are" : " is"} waiting for your OK before ${c.emails_waiting > 1 ? "they go" : "it goes"} out. `, h("a", { href: "/emails", "data-link": true }, "Review emails")) : null),
+    h("div", { class: "with-rail", style: "margin-top:28px" }, mainCol, rail));
 }
 
 /* ---------- Needs a look ---------- */
@@ -247,7 +259,7 @@ async function attentionPage() {
   return h("div", {},
     h("div", { class: "page-head" }, h("h1", {}, "Needs a look"),
       h("p", { class: "muted" }, "Changes your assistant made that someone affected thinks might be wrong. We've read what they said and suggest what to do. You decide.")),
-    items.length ? h("div", { class: "stack" }, items.map(it => attentionCard(it)))
+    items.length ? h("div", { class: "cards-grid" }, items.map(it => attentionCard(it)))
       : h("div", { class: "card empty" }, icon("check"), h("div", {}, h("h3", {}, "You're all caught up"), h("p", { class: "muted" }, "Nobody has raised a problem with anything your assistant did."))));
 }
 
@@ -334,13 +346,14 @@ async function undoAllPage() {
     h("div", { class: "page-head" }, h("h1", {}, "Undo everything"),
       h("p", { class: "muted" }, "Take back everything your assistant did in a stretch of time, in one go. You'll see exactly what will happen first. Anything a person changed since is left alone.")),
     seg,
-    plan.steps.length ? [
-      h("p", { class: "summary-line" }, plan.summary),
+    plan.steps.length ? h("div", { class: "with-rail", style: "margin-top:24px" },
       h("div", { class: "rows" }, plan.steps.map(s => h("div", { class: "step" },
         chip(s.runs ? (s.fix.startsWith("Nothing") ? "Nothing to do" : "Will be undone") : "Left alone", s.runs ? (s.fix.startsWith("Nothing") ? "neutral" : "success") : "warning"),
         h("div", { class: "info" }, h("b", {}, s.sentence), h("span", { class: "muted" }, s.runs ? s.explanation : s.skip_reason),
           s.will_tell.length ? h("span", { class: "faint" }, `Will tell ${namesList(s.will_tell)}`) : null)))),
-      h("div", { class: "confirm" }, runBtn, h("span", { class: "faint" }, "Nothing changes until you press this.")), result]
+      h("aside", { class: "rail" }, h("div", { class: "card stack" },
+        h("h2", {}, "What will happen"), h("p", { class: "summary-line", style: "margin:0;font-size:1.25rem" }, plan.summary),
+        runBtn, h("span", { class: "faint" }, "Nothing changes until you press this."), result)))
       : h("div", { class: "card empty", style: "margin-top:24px" }, icon("check"), h("p", { class: "muted" }, "Your assistant didn't do anything in that time.")));
 }
 
@@ -350,7 +363,7 @@ async function emailsPage() {
   return h("div", {},
     h("div", { class: "page-head" }, h("h1", {}, "Emails to approve"),
       h("p", { class: "muted" }, "When an email your assistant wrote looks risky, for example lots of people you don't know, or private details, it waits here for your OK instead of going out.")),
-    list.length ? h("div", { class: "stack" }, list.map(e => {
+    list.length ? h("div", { class: "cards-grid" }, list.map(e => {
       const card = h("div", { class: "card stack" },
         h("div", { class: "tile" }, mailTile(), h("div", { class: "what" }, h("h3", {}, e.subject || "(no subject)"), h("span", { class: "muted" }, `To ${namesList(e.to)}`))),
         e.why ? h("div", { class: "advice look" }, icon("info"), h("div", {}, h("b", {}, "Why it's waiting"), e.why)) : null,
