@@ -138,3 +138,45 @@ def test_high_blast_radius_count_only_counts_actions_waiting_for_review(conn):
     ("garbage", "garbage"), (None, "")])
 def test_short_time(stamp, shown):
     assert short_time(stamp) == shown
+
+
+def open_receipt(action, person):
+    from core.receipts import flag_token
+    at = AppTest.from_file(str(REPO / "pages" / "3_receipt_flag.py"), default_timeout=30)
+    at.query_params["action"] = action.action_id
+    at.query_params["who"] = person
+    at.query_params["token"] = flag_token(action.action_id, person)
+    at.run()
+    assert not at.exception
+    return " ".join(m.value for m in at.main.markdown)
+
+
+def test_receipt_badges_never_reveal_what_other_people_did(conn, monkeypatch):
+    monkeypatch.setenv("SIGNING_SECRET", "test-secret")
+    a = flagged_cancel(conn)                                 # flagged by ceo@partner.org
+    a.affected_people = ["ceo@partner.org", "vp@partner.org"]
+    db.save_action(conn, a)
+    assert "You flagged this" in open_receipt(a, "ceo@partner.org")
+    assert "cz-pill" not in open_receipt(a, "vp@partner.org")        # didn't flag: no badge
+    db.set_action_status(conn, a.action_id, "undo_failed")
+    shown = open_receipt(a, "vp@partner.org")
+    assert "The owner is on it" in shown and "failed" not in shown.lower()
+
+
+@pytest.mark.parametrize("strategy,will_run,badge", [
+    ("exact_restore", True, "Will be undone"),
+    ("already_unsent", True, "Nothing to undo"),
+    ("nothing_to_undo", True, "Nothing to undo"),
+    ("already_unsent", False, "Skipped"),
+    ("group_repair", False, "Skipped"),
+])
+def test_rollback_badge_matches_the_plan(conn, monkeypatch, strategy, will_run, badge):
+    from core import session_rollback as sr
+    step = sr.RollbackStep("t", ["act_1"], "sent 'Hi'", strategy, "why", [], will_run,
+                           None if will_run else "someone edited it")
+    monkeypatch.setattr(sr, "plan_rollback", lambda c, since, until: sr.RollbackPlan(
+        since, until, [step]))
+    at = AppTest.from_file(str(REPO / "pages" / "5_roll_back.py"), default_timeout=30).run()
+    assert not at.exception
+    shown = [m.value for m in at.main.markdown if "cz-pill" in m.value]
+    assert len(shown) == 1 and badge in shown[0]

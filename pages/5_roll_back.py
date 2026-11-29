@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import streamlit as st
 
+import ui_theme as ui
 from core.session_rollback import NOTHING, plan_rollback, run_rollback
 from repair.dashboard_helpers import escape_markdown
 from shared import db
@@ -27,10 +28,22 @@ STRATEGIES = {"exact_restore": "Put back exactly", "group_repair": "Least-disrup
               "remove_created_event": "Remove the event it created",
               NOTHING: "Nothing to do"}
 
+
+
+def step_pill(step) -> str:
+    """Matches the message under it. "Nothing to undo" steps also have will_run=True."""
+    if not step.will_run:
+        return ui.pill("Skipped", "amber")
+    if step.strategy in ("already_unsent", NOTHING):
+        return ui.pill("Nothing to undo")
+    return ui.pill("Will be undone", "green")
+
+
+ui.inject_theme()
 conn = db.connect()
-st.title("⏪ Roll back")
-st.caption("Undo everything your agent did in a stretch of time. You'll see the full plan "
-           "first; nothing changes until you approve.")
+ui.page_header("Roll back",
+               "Undo everything your agent did in a stretch of time. You'll see the full plan "
+               "first; nothing changes until you approve.")
 
 choice = st.radio("How far back?", list(WINDOWS), index=1, horizontal=True)
 if st.session_state.get("rollback_choice") != choice:      # a new choice = a new preview
@@ -46,9 +59,11 @@ if not plan.steps:
     st.info("Your agent didn't do anything in that time that can be rolled back.")
 else:
     st.subheader(plan.summary())
-    for step in plan.steps:
-        with st.container(border=True):
-            st.markdown(f"**Your agent {escape_markdown(step.what_happened)}**")
+    for n, step in enumerate(plan.steps):
+        with ui.card(f"step-{n}"):
+            ui.pills(step_pill(step))
+            with ui.headline(f"step-{n}"):
+                st.markdown(f"**Your agent {escape_markdown(step.what_happened)}**")
             if step.will_run:
                 st.success(f"**{STRATEGIES.get(step.strategy, step.strategy)}.** "
                            f"{escape_markdown(step.explanation)}")
@@ -57,7 +72,8 @@ else:
             else:
                 st.warning(f"**Skipped.** {escape_markdown(step.skip_reason)}")
 
-    if plan.to_run and st.button("⏪ Roll it all back", type="primary"):
+    if plan.to_run and st.button("Roll it all back", type="primary",
+                                  icon=":material/history:"):
         fresh = plan_rollback(conn, since, until)
         if fresh.fingerprint() != plan.fingerprint():
             st.error("Something changed while you were looking. Check the new plan above.")
