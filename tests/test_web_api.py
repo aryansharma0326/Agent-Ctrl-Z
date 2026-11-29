@@ -76,7 +76,7 @@ def test_rollback_preview_then_run_and_stale_plans_are_refused(client):
                                                "fingerprint": "old"})
     assert stale.status_code == 409
     done = client.post("/api/rollback", json={k: plan[k] for k in ("since", "until", "fingerprint")})
-    assert done.json()["summary"].startswith("Undid 6 changes")
+    assert done.json()["summary"].startswith("Done: 6 changes undone")
 
 
 def test_receipt_and_flag_with_a_real_link_only(client):

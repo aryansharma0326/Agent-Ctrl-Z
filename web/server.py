@@ -104,6 +104,50 @@ def name_of(email: str) -> str:
     return " ".join(words) or local or email
 
 
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+
+
+def _names_in(text: str) -> str:
+    """Replace email addresses in a sentence with people's names."""
+    return EMAIL_RE.sub(lambda m: name_of(m.group(0)), text or "")
+
+
+def _join(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def plain_plan(strategy: str, conflict: str | None, explanation: str, people: int = 0) -> str:
+    """What an undo will do, in everyday words."""
+    if strategy == "exact_restore":
+        return "It goes back exactly as it was: same time, same people."
+    if strategy == "group_repair":
+        why = _names_in(conflict or "").replace(" in that slot", " at that time")
+        return (f"It can't simply go back, because {why}. Instead it's moved to the next time "
+                f"that works for everyone." if why else "It's moved to the next time that works for everyone.")
+    if strategy == "email_correction":
+        return ("If it hasn't gone out yet, it's stopped. If it has, everyone who got it receives "
+                "a short note saying to ignore it." if people else
+                "It's stopped before it goes out. Nobody has received it.")
+    if strategy == "already_unsent":
+        return "The email never went out, so there's nothing to undo."
+    if strategy == "remove_created_event":
+        return "The meeting it created is removed from everyone's calendar."
+    return _names_in(explanation)
+
+
+def plain_reason(item) -> str:
+    names = [name_of(p) for p in item.reporters]
+    if item.recommendation == "undo":
+        text = f"{_join(names)} {'says' if len(names) == 1 else 'say'} this causes a problem."
+    elif item.recommendation == "keep":
+        text = "Everyone who replied says it's fine."
+    else:
+        text = "What people wrote doesn't say clearly what's wrong."
+    if item.suspicious:
+        text += " One message looked like someone trying to give the AI orders, so no AI read it."
+    return text
+
+
 def person(email: str) -> dict:
     return {"name": name_of(email), "email": email}
 
@@ -157,7 +201,7 @@ def attention_item(conn, item) -> dict:
     return {
         **brief(action, len(item.flags)),
         "recommendation": item.recommendation,      # undo | look | keep
-        "reason": item.reason,
+        "reason": plain_reason(item),
         "flags": [{**person(f.flagged_by), "label": f.label,
                    "chip": LABEL_CHIPS.get(f.label, (f.label, "neutral"))[0],
                    "tone": LABEL_CHIPS.get(f.label, (f.label, "neutral"))[1],
@@ -165,7 +209,8 @@ def attention_item(conn, item) -> dict:
                   for f in item.flags],
         "plan": {"can_undo": bool(plan.get("can_undo")),
                  "fix": FIXES.get(plan.get("strategy"), plan.get("strategy")),
-                 "explanation": plan.get("explanation", ""),
+                 "explanation": plain_plan(plan.get("strategy"), plan.get("conflict"),
+                                           plan.get("explanation", ""), len(plan.get("will_notify") or [])),
                  "will_tell": [person(p) for p in plan.get("will_notify") or []]},
     }
 
@@ -225,7 +270,8 @@ def action_detail(action_id: str) -> dict:
     detail = attention_item(conn, item) if item and item.flags else {
         **brief(action), "flags": [], "recommendation": None, "reason": "",
         "plan": (lambda p: {"can_undo": p.can_undo, "fix": FIXES.get(p.strategy, p.strategy),
-                            "explanation": p.explanation,
+                            "explanation": plain_plan(p.strategy, p.conflict, p.explanation,
+                                                      len(p.will_notify)),
                             "will_tell": [person(x) for x in p.will_notify]})(plan_undo(conn, action_id))}
     added, removed = attendee_changes(action)
     results = db.list_undo_results(conn, action_id)
@@ -248,7 +294,7 @@ def undo(action_id: str) -> dict:
         raise HTTPException(404, "That action doesn't exist.")
     result = route_undo(conn, action_id)
     return {"success": result.success, "fix": FIXES.get(result.fix_type, result.fix_type),
-            "details": result.details,
+            "details": _names_in(result.details),
             "told": [person(p) for p in result.notify] if result.success else []}
 
 
@@ -264,12 +310,25 @@ def keep(action_id: str) -> dict:
     return {"success": True}
 
 
+def plain_summary(plan) -> str:
+    n, people, skipped = len(plan.to_run), len(plan.people), len(plan.skipped)
+    if not n:
+        return "There's nothing to undo here."
+    text = f"{n} {'change' if n == 1 else 'changes'} will be undone"
+    if skipped:
+        text += f", {skipped} left alone"
+    return text + (f". {people} {'person' if people == 1 else 'people'} will be told it's fixed."
+                   if people else ". Nobody needs to be told.")
+
+
 def _plan_json(plan) -> dict:
     return {"since": plan.since, "until": plan.until, "fingerprint": plan.fingerprint(),
-            "summary": plan.summary(), "can_run": bool(plan.to_run),
+            "summary": plain_summary(plan), "can_run": bool(plan.to_run),
             "steps": [{"sentence": "Your assistant " + s.what_happened,
                        "fix": FIXES.get(s.strategy, s.strategy), "runs": s.will_run,
-                       "explanation": s.explanation, "skip_reason": s.skip_reason,
+                       "explanation": plain_plan(s.strategy, s.plan.conflict if s.plan else None,
+                                                 s.explanation, len(s.will_notify)),
+                       "skip_reason": _names_in(s.skip_reason or ""),
                        "will_tell": [person(p) for p in s.will_notify]} for s in plan.steps]}
 
 
@@ -298,7 +357,12 @@ def rollback_run(req: RollbackRequest) -> dict:
     if plan.fingerprint() != req.fingerprint:
         raise HTTPException(409, "Something changed while you were looking. Check the new plan.")
     report = run_rollback(conn, plan)
-    return {"summary": report.summary(), "failed": [f["details"] for f in report.failed],
+    n = len(report.undone)
+    told = len(report.told_its_fixed)
+    summary = (f"Done: {n} {'change' if n == 1 else 'changes'} undone"
+               + (f", {len(report.failed)} didn't work" if report.failed else "")
+               + (f". {told} {'person was' if told == 1 else 'people were'} told it's fixed." if told else "."))
+    return {"summary": summary, "failed": [f["details"] for f in report.failed],
             "told": [person(p) for p in report.told_its_fixed]}
 
 
