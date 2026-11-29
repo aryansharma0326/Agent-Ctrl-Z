@@ -20,8 +20,11 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+import hmac
+import time
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -52,9 +55,82 @@ from core.undo_router import plan_undo, route_undo                         # noq
 from google_tools import email_tools                                       # noqa: E402
 from google_tools.backend import using_real_google                         # noqa: E402
 from repair.dashboard_helpers import dismiss_flags                         # noqa: E402
+from core.signing import matches, sign                                      # noqa: E402
 from shared import db                                                      # noqa: E402
 
 app = FastAPI(title="Ctrl-Z", docs_url=None, redoc_url=None)
+
+
+# ---------- sign in (owner pages only) ----------
+# The owner's pages can undo things, so they need a password once the app is reachable
+# by others (e.g. through a tunnel for a live demo). The receipt page does NOT: its
+# signed link already proves who the person is and only lets them flag that one change.
+
+COOKIE = "ctrlz_session"
+SESSION_HOURS = 12
+DEMO_PASSWORD = "demo"
+PUBLIC_API = ("/api/receipt", "/api/flag", "/api/session", "/api/login", "/api/logout")
+
+
+def owner_password() -> str | None:
+    """APP_PASSWORD, or "demo" on the fake calendar. On the real account there is no
+    default: without APP_PASSWORD nobody can sign in."""
+    pw = os.environ.get("APP_PASSWORD", "").strip()
+    return pw or (None if using_real_google() else DEMO_PASSWORD)
+
+
+def _session_token(expires: int) -> str:
+    return f"{expires}.{sign(f'session|{expires}')}"
+
+
+def signed_in(request: Request) -> bool:
+    try:
+        expires_text, signature = request.cookies.get(COOKIE, "").split(".", 1)
+        expires = int(expires_text)
+    except ValueError:
+        return False
+    return time.time() < expires and matches(f"session|{expires}", signature)
+
+
+@app.middleware("http")
+async def require_sign_in(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and not path.startswith(PUBLIC_API) and not signed_in(request):
+        return JSONResponse({"detail": "Please sign in first."}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/api/session")
+def session(request: Request) -> dict:
+    demo = not using_real_google()
+    return {"signed_in": signed_in(request), "demo": demo,
+            "can_sign_in": owner_password() is not None,
+            "demo_password": DEMO_PASSWORD if demo and not os.environ.get("APP_PASSWORD") else None}
+
+
+class LoginRequest(BaseModel):
+    password: str
+
+
+@app.post("/api/login")
+def login(req: LoginRequest, response: Response) -> dict:
+    expected = owner_password()
+    if expected is None:
+        raise HTTPException(503, "Sign-in isn't set up. Add APP_PASSWORD to the .env file.")
+    if not hmac.compare_digest(req.password.encode(), expected.encode()):
+        time.sleep(0.5)                         # slows down guessing
+        raise HTTPException(401, "That password isn't right.")
+    expires = int(time.time()) + SESSION_HOURS * 3600
+    response.set_cookie(COOKIE, _session_token(expires), max_age=SESSION_HOURS * 3600,
+                        httponly=True, samesite="lax",
+                        secure=os.environ.get("APP_URL", "").startswith("https://"))
+    return {"signed_in": True}
+
+
+@app.post("/api/logout")
+def logout(response: Response) -> dict:
+    response.delete_cookie(COOKIE)
+    return {"signed_in": False}
 
 
 # ---------- plain-English helpers ----------

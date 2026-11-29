@@ -20,8 +20,11 @@ def client(tmp_path, monkeypatch):
     for key in ("GROQ_API_KEY", "USE_REAL_GOOGLE"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(receipts, "_send_now", lambda to, s, b: None)
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
     seed(db.connect(), upcoming(SCENARIOS, today=date(2026, 1, 1)))
-    return TestClient(server.app)
+    c = TestClient(server.app)
+    assert c.post("/api/login", json={"password": "demo"}).status_code == 200
+    return c
 
 
 def find(items, title):
@@ -96,6 +99,7 @@ def test_receipt_and_flag_with_a_real_link_only(client):
 
 def test_demo_only_endpoints_are_off_on_the_real_account(client, monkeypatch):
     monkeypatch.setenv("USE_REAL_GOOGLE", "1")
+    monkeypatch.setattr(server, "signed_in", lambda request: True)
     assert client.post("/api/demo/reset").status_code == 403
     assert client.get("/api/actions/x/receipt-links").status_code == 403
 
@@ -103,3 +107,37 @@ def test_demo_only_endpoints_are_off_on_the_real_account(client, monkeypatch):
 def test_every_other_address_serves_the_page_and_unknown_api_is_404(client):
     assert client.get("/receipt_flag?action=x").status_code == 200
     assert client.get("/api/nothing").status_code == 404
+
+
+# ---------- sign in ----------
+
+def test_owner_pages_need_sign_in_but_receipts_do_not(client):
+    anon = TestClient(server.app)
+    assert anon.get("/api/overview").status_code == 401
+    assert anon.post("/api/actions/x/undo").status_code == 401
+    assert anon.get("/api/receipt", params={"action": "x", "who": "y", "token": "z"}).status_code == 403
+    assert anon.get("/").status_code == 200
+    assert anon.get("/api/session").json() == {"signed_in": False, "demo": True,
+                                               "can_sign_in": True, "demo_password": "demo"}
+
+
+def test_wrong_password_and_sign_out(client, monkeypatch):
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    anon = TestClient(server.app)
+    assert anon.post("/api/login", json={"password": "nope"}).status_code == 401
+    assert client.get("/api/session").json()["signed_in"] is True
+    client.post("/api/logout")
+    assert client.get("/api/overview").status_code == 401
+
+
+def test_a_forged_cookie_is_refused(client):
+    anon = TestClient(server.app, cookies={"ctrlz_session": "9999999999.forged"})
+    assert anon.get("/api/overview").status_code == 401
+
+
+def test_real_account_needs_its_own_password(client, monkeypatch):
+    monkeypatch.setenv("USE_REAL_GOOGLE", "1")
+    anon = TestClient(server.app)
+    assert anon.post("/api/login", json={"password": "demo"}).status_code == 503
+    monkeypatch.setenv("APP_PASSWORD", "s3cret-team")
+    assert anon.post("/api/login", json={"password": "s3cret-team"}).status_code == 200
