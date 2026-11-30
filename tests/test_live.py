@@ -279,3 +279,17 @@ def test_windows_logs_include_local_claude_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "_claude_folders", lambda: [tmp_path / "Claude-Data" / "claude_x"])
     assert live._log_folders() == [tmp_path / "Claude" / "logs",
                                    tmp_path / "Claude-Data" / "claude_x" / "logs"]
+
+def test_check_says_whether_corrections_join_the_recipients_thread(home, monkeypatch):
+    from google_tools import google_auth
+    (home / ".env").write_text("USE_REAL_GOOGLE=1\nOWNER_EMAIL=you@gmail.com\n")
+    monkeypatch.setattr(live, "login_problem", lambda: None)
+    monkeypatch.setattr(live, "google_owner", lambda: "you@gmail.com")
+    monkeypatch.setattr(google_auth, "granted_scopes", lambda: google_auth.REQUIRED_SCOPES)
+    lines = []
+    live.check(out=lines.append)
+    assert any(l.startswith("  [--] corrections may arrive as a separate email") for l in lines)
+    monkeypatch.setattr(google_auth, "granted_scopes", lambda: google_auth.SCOPES)
+    lines = []
+    live.check(out=lines.append)
+    assert any("[ok] can read sent emails' headers" in l for l in lines)
