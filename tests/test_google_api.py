@@ -105,8 +105,13 @@ class PretendCalendar:
 
 
 class PretendGmail:
-    def __init__(self):
+    """Like real Gmail, it replaces the Message-ID we set (seen live, Nov 30: a correction
+    pointing at our ID showed up as a separate email for the recipient)."""
+
+    def __init__(self, can_read_headers=True):
         self.sent = []
+        self.can_read_headers = can_read_headers   # False = no gmail.metadata permission
+        self.real_ids = {}                         # Gmail id -> the Message-ID recipients got
 
     def users(self):
         return self
@@ -118,8 +123,17 @@ class PretendGmail:
         def run():
             msg = email.message_from_bytes(base64.urlsafe_b64decode(body["raw"]))
             msg_id = "gm_" + uuid.uuid4().hex[:8]
-            self.sent.append({"payload": body, "msg": msg})
+            self.real_ids[msg_id] = f"<CA{uuid.uuid4().hex[:12]}@mail.gmail.com>"
+            self.sent.append({"payload": body, "msg": msg, "delivered_id": self.real_ids[msg_id]})
             return {"id": msg_id, "threadId": body.get("threadId", msg_id)}
+        return _Call(run)
+
+    def get(self, userId, id, format=None, metadataHeaders=None):
+        def run():
+            if not self.can_read_headers:
+                raise RuntimeError("403 Request had insufficient authentication scopes")
+            return {"id": id, "payload": {"headers": [{"name": "Message-ID",
+                                                       "value": self.real_ids[id]}]}}
         return _Call(run)
 
 
@@ -242,17 +256,28 @@ def test_send_email_builds_a_proper_message(google):
     msg = gmail.sent[-1]["msg"]
     assert msg["To"] == "aryan@gmail.com, v@gmail.com" and msg["Subject"] == "Meeting off"
     assert msg.get_payload().strip() == "No meeting"
-    assert sent["thread_id"] and sent["message_id_header"] == msg["Message-ID"]
+    assert sent["thread_id"]
+    # the Message-ID recipients actually got (Gmail's), not the one we set
+    assert sent["message_id_header"] == gmail.sent[-1]["delivered_id"] != msg["Message-ID"]
 
 
-def test_reply_goes_into_the_same_thread(google):
+def test_reply_goes_into_the_same_thread_for_recipients_too(google):
     _, gmail = google
     first = google_api.send_email(["aryan@gmail.com"], "Meeting off", "x")
+    delivered = gmail.sent[-1]["delivered_id"]
     google_api.send_email(["aryan@gmail.com"], "Re: Meeting off", "ignore", reply_to=first)
     reply = gmail.sent[-1]
-    assert reply["payload"]["threadId"] == first["thread_id"]
-    assert reply["msg"]["In-Reply-To"] == first["message_id_header"]
-    assert reply["msg"]["References"] == first["message_id_header"]
+    assert reply["payload"]["threadId"] == first["thread_id"]          # owner's Gmail
+    assert reply["msg"]["In-Reply-To"] == reply["msg"]["References"] == delivered  # theirs
+
+
+def test_without_header_permission_it_still_sends_and_keeps_our_id(google, monkeypatch):
+    gmail = PretendGmail(can_read_headers=False)
+    monkeypatch.setattr(google_api, "_gmail", lambda: gmail)
+    first = google_api.send_email(["aryan@gmail.com"], "Meeting off", "x")
+    assert first["message_id_header"] == gmail.sent[-1]["msg"]["Message-ID"]
+    google_api.send_email(["aryan@gmail.com"], "Re: Meeting off", "ignore", reply_to=first)
+    assert gmail.sent[-1]["payload"]["threadId"] == first["thread_id"]
 
 
 def test_sample_data_addresses_are_never_emailed_for_real(google):
@@ -289,6 +314,8 @@ def test_email_correction_on_the_real_backend_threads_with_the_original(google):
     assert r.success and r.fix_type == "email_correction"
     assert gmail.sent[-1]["payload"]["threadId"] == result["after"]["thread_id"]
     assert gmail.sent[-1]["msg"]["Subject"] == "Re: Meeting off"
+    # points at the Message-ID Aryan received, so it joins his thread too
+    assert gmail.sent[-1]["msg"]["In-Reply-To"] == gmail.sent[0]["delivered_id"]
 
 
 # ---------- Google answering in UTC (seen on the real account, Nov 22) ----------

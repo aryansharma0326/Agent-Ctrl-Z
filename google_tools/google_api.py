@@ -226,4 +226,21 @@ def send_email(to: list[str], subject: str, body: str, reply_to: dict | None = N
     payload["raw"] = base64.urlsafe_b64encode(msg.as_bytes()).decode()
     sent = _gmail().users().messages().send(userId="me", body=payload).execute()
     return {"id": sent["id"], "thread_id": sent.get("threadId", sent["id"]), "to": list(to),
-            "subject": subject, "body": body, "message_id_header": msg["Message-ID"]}
+            "subject": subject, "body": body,
+            "message_id_header": _real_message_id(sent["id"]) or msg["Message-ID"]}
+
+
+def _real_message_id(gmail_id: str) -> str | None:
+    """The Message-ID recipients actually got. Gmail replaces the one we set (keeping ours
+    as X-Google-Original-Message-ID), so a correction pointing at ours shows up as a
+    separate email for them. Needs the gmail.metadata permission (headers only); without
+    it, None: we keep ours, and the correction still threads in the owner's own Gmail."""
+    try:
+        got = _gmail().users().messages().get(userId="me", id=gmail_id, format="metadata",
+                                             metadataHeaders=["Message-ID"]).execute()
+    except Exception:
+        return None
+    for header in got.get("payload", {}).get("headers", []):
+        if header.get("name", "").lower() == "message-id" and header.get("value"):
+            return header["value"]
+    return None
