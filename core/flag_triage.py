@@ -357,7 +357,7 @@ def triage_all(conn, use_model: bool | None = None, now: datetime | None = None,
                include_handled: bool = False) -> list[ActionTriage]:
     """Every action waiting on the owner (status "flagged"), most urgent first:
     undo recommendations first, then the ones to look at, then the ones to keep."""
-    wanted = ("flagged", "done", "undone", "undo_failed") if include_handled else ("flagged",)
+    wanted = ("flagged", "done", "undone", "undo_failed", "no_change") if include_handled else ("flagged",)
     flagged_ids = {f.action_id for f in db.list_flags(conn)}
     out = []
     for a in db.list_actions(conn):

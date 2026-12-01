@@ -35,7 +35,7 @@ BLAST_LABELS = {
     ASK_OWNER: ("High blast radius · ask owner", "red"),
 }
 STATUS_LABELS = {"done": "✅ done", "flagged": "🚩 flagged", "undone": "↩️ undone",
-                 "undo_failed": "⚠️ undo failed"}
+                 "undo_failed": "⚠️ undo failed", "no_change": "➖ nothing needed"}
 
 
 def md(text: object) -> str:
