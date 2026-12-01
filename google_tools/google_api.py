@@ -222,7 +222,9 @@ def send_email(to: list[str], subject: str, body: str, reply_to: dict | None = N
             msg["In-Reply-To"] = msg["References"] = reply_to["message_id_header"]
         if reply_to.get("thread_id"):
             payload["threadId"] = reply_to["thread_id"]
-    msg.set_content(body)
+    # base64, not the default quoted-printable: some mail apps showed quoted-printable's
+    # soft line breaks as real ones, so receipts broke mid-sentence every ~76 characters
+    msg.set_content(body, cte="base64")
     payload["raw"] = base64.urlsafe_b64encode(msg.as_bytes()).decode()
     sent = _gmail().users().messages().send(userId="me", body=payload).execute()
     return {"id": sent["id"], "thread_id": sent.get("threadId", sent["id"]), "to": list(to),

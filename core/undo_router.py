@@ -39,6 +39,7 @@ from shared.models import ActionRecord, UndoResult
 DEFAULT_TZ = timezone(timedelta(hours=-5))   # times without a timezone are read as -05:00
 COMPARED_FIELDS = ("summary", "start", "end", "attendees", "description", "location")
 ALREADY_BACK = "the event is already back on the calendar"
+ALREADY_PASSED = "its original time has already passed"
 EDITED_AFTER = "someone edited the event after the agent did"
 
 
@@ -76,6 +77,11 @@ def edited_after_agent(current: dict | None, agent_left: dict | None) -> bool:
     return any((current.get(f) or None) != (agent_left.get(f) or None) for f in COMPARED_FIELDS)
 
 
+def _now() -> datetime:
+    """The current time (a function, so tests can fix it)."""
+    return datetime.now(timezone.utc)
+
+
 def find_conflict(action: ActionRecord) -> str | None:
     """Why a plain restore would be unsafe, or None if it's safe."""
     before = action.before or {}
@@ -90,6 +96,8 @@ def find_conflict(action: ActionRecord) -> str | None:
     if not before.get("start") or not before.get("end"):
         return None
     start, end = _time(before["start"]), _time(before["end"])
+    if end <= _now():          # putting a meeting back in the past helps nobody
+        return ALREADY_PASSED
     people = set(_emails(before))
     for event in calendar_tools.calendar_list(before["start"], before["end"]) or []:
         if event.get("id") == action.target_id or event.get("status") == "cancelled":
@@ -176,7 +184,7 @@ def plan_undo(conn, action_id: str) -> UndoPlan:
     if action.status == "undone":
         return UndoPlan(action_id, False, "none",
                         "This action was already undone, so there is nothing to do.",
-                        describe(action))
+                        describe(action, for_owner=True))
     return plan_for(action)
 
 
@@ -214,7 +222,7 @@ def plan_for(action: ActionRecord) -> UndoPlan:
     """The plan for one action record, logged or combined (e.g. by session rollback).
     Doesn't look at the database. Never raises."""
     action_id = action.action_id
-    what = describe(action)
+    what = describe(action, for_owner=True)
     people = action.affected_people
     if action.tool == "email.send":
         return _email_plan(action, what)

@@ -269,3 +269,23 @@ def test_if_the_outbox_cant_be_checked_the_old_behaviour_stays(env):
     env.mp.setattr(r.email_tools, "email_status", broken, raising=False)
     rec = log(env.conn, "email.send", after={"id": "msg_1"}, target="msg_1")
     assert r.plan_undo(env.conn, rec.action_id).strategy == "email_correction"
+
+
+# ---------- never put a meeting back in the past ----------
+
+def test_a_meeting_whose_time_has_passed_goes_to_group_repair(env):
+    from datetime import datetime, timezone
+    env.mp.setattr(r, "_now", lambda: datetime(2026, 11, 29, tzinfo=timezone.utc))
+    rec = log(env.conn, "calendar.cancel_event", before=DEMO)          # Fri Nov 20
+    plan = r.plan_undo(env.conn, rec.action_id)
+    assert plan.strategy == "group_repair" and plan.conflict == r.ALREADY_PASSED
+    assert "already passed" in plan.explanation
+    r.route_undo(env.conn, rec.action_id)
+    assert env.calls == ["group_repair"]
+
+
+def test_a_meeting_still_ahead_is_put_back_exactly(env):
+    from datetime import datetime, timezone
+    env.mp.setattr(r, "_now", lambda: datetime(2026, 11, 19, tzinfo=timezone.utc))
+    rec = log(env.conn, "calendar.cancel_event", before=DEMO)
+    assert r.plan_undo(env.conn, rec.action_id).strategy == "exact_restore"

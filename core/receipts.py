@@ -21,6 +21,7 @@ import re
 import unicodedata
 from datetime import datetime
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from core.action_log import owner_email
 from core.signing import matches, sign
@@ -43,6 +44,17 @@ SUSPICIOUS = re.compile(
 
 
 # ---------- settings ----------
+
+def owner_name() -> str:
+    """How receipts name the owner: OWNER_NAME (e.g. "Varuni"), else their email."""
+    return os.environ.get("OWNER_NAME", "").strip() or owner_email()
+
+
+def _owner_intro(owner: str) -> str:
+    """'Varuni (varuni2410@gmail.com)' once a name is set, so people know who it is."""
+    name = owner_name()
+    return f"{name} ({owner})" if name != owner else owner
+
 
 def app_url() -> str:
     """Where the receipt/flag page lives. Set APP_URL when deployed."""
@@ -87,11 +99,23 @@ def _clock(t: datetime) -> str:
     return f"{t.hour % 12 or 12}:{t:%M} {'AM' if t.hour < 12 else 'PM'}"
 
 
+ZONE_NAMES = {"America/New_York": "Eastern time", "America/Chicago": "Central time",
+              "America/Denver": "Mountain time", "America/Los_Angeles": "Pacific time",
+              "Europe/London": "UK time", "Asia/Dubai": "UAE time", "Asia/Kolkata": "India time"}
+
+
 def _zone(t: datetime) -> str:
-    """'UTC-5', 'UTC+5.5' or 'UTC', so people in other timezones aren't misled."""
+    """' Eastern time' when the time is in the owner's own zone (CTRLZ_TIMEZONE, Boston
+    by default), else 'UTC-5', 'UTC+5.5' or 'UTC' so people elsewhere aren't misled."""
     offset = t.utcoffset()
     if offset is None:
         return ""
+    home = os.environ.get("CTRLZ_TIMEZONE", "America/New_York")
+    try:
+        if home in ZONE_NAMES and ZoneInfo(home).utcoffset(t.replace(tzinfo=None)) == offset:
+            return f" {ZONE_NAMES[home]}"
+    except Exception:
+        pass
     hours = offset.total_seconds() / 3600
     return " UTC" if hours == 0 else f" UTC{hours:+g}"
 
@@ -106,9 +130,14 @@ def _when(event: dict) -> str:
     return f"{start:%a %b} {start.day}, {_clock(start)}–{_clock(end)}{_zone(start)}"
 
 
-def describe(action: ActionRecord) -> str:
-    """One line saying what the agent did, e.g. cancelled 'Demo prep' (Fri Nov 20, 3:00 PM–4:00 PM)."""
-    verb = VERBS.get(action.tool, action.tool)
+OWNER_VERBS = {**VERBS, "email.send": "sent an email:"}
+
+
+def describe(action: ActionRecord, for_owner: bool = False) -> str:
+    """One line saying what the agent did, e.g. cancelled 'Demo prep' (Fri Nov 20, 3:00 PM–4:00 PM).
+    Receipts speak to the person affected ("sent you an email"); for_owner=True is for the
+    owner's own screens and for Claude ("sent an email")."""
+    verb = (OWNER_VERBS if for_owner else VERBS).get(action.tool, action.tool)
     if action.tool == "email.send":
         return f"{verb} '{(action.after or {}).get('subject', '(no subject)')}'"
     event = action.before or action.after or {}
@@ -154,20 +183,34 @@ def _personal_note(action: ActionRecord, person: str) -> str:
     return ""
 
 
+def _headline(action: ActionRecord) -> str:
+    """The short form for a subject line, e.g. cancelled 'Demo prep' (the time is in the body)."""
+    verb = VERBS.get(action.tool, action.tool)
+    if action.tool == "email.send":
+        return f"{verb} '{(action.after or {}).get('subject', '(no subject)')}'"
+    event = action.before or action.after or {}
+    return f"{verb} '{event.get('summary', action.target_id)}'"
+
+
 def make_receipts(action: ActionRecord, owner: str | None = None) -> list[dict]:
-    """One receipt per affected person: {"to", "subject", "body", "flag_link"}."""
+    """One receipt per affected person: {"to", "subject", "body", "flag_link"}.
+    It quotes what the owner asked, so the person can see whether the AI got it right."""
     owner = owner or owner_email()
+    name = owner_name()
     receipts = []
     for person in action.affected_people:
         link = flag_link(action.action_id, person)
         receipts.append({
             "to": person,
-            "subject": f"{owner}'s AI assistant {describe(action)}",
-            "body": (f"Hi,\n\n{owner}'s AI assistant {describe(action)}.\n"
-                     f"{_personal_note(action, person)}"
-                     f"They asked it: \"{action.instruction}\"\n\n"
-                     f"Does this look wrong for you? Flag it here and {owner} will be told:\n"
-                     f"{link}\n\nIf it's fine, you don't need to do anything."),
+            "subject": f"{name}'s AI assistant {_headline(action)}",
+            "body": (f"Hi,\n\n{name}'s AI assistant just {describe(action)}.\n"
+                     f"{_personal_note(action, person)}\n"
+                     f"What {name} asked it: \"{action.instruction}\"\n\n"
+                     f"Something wrong for you? Flag it here and {name} will be told "
+                     f"(it takes a few seconds):\n{link}\n\n"
+                     f"If everything's fine, you can ignore this email.\n\n"
+                     f"You're getting this because {_owner_intro(owner)} uses Ctrl-Z, which "
+                     f"tells people when their AI assistant changes something that affects them."),
             "flag_link": link,
         })
     return receipts
@@ -231,8 +274,8 @@ def fixed_notices(action: ActionRecord, result: UndoResult, owner: str | None = 
     owner = owner or owner_email()
     return [{
         "to": person,
-        "subject": f"Fixed: {owner}'s AI assistant {describe(action)}",
-        "body": (f"Hi,\n\nSorry about that! {owner}'s AI assistant {describe(action)}, "
+        "subject": f"Fixed: {owner_name()}'s AI assistant {_headline(action)}",
+        "body": (f"Hi,\n\nSorry about that! {owner_name()}'s AI assistant {describe(action)}, "
                  f"and that has now been fixed.\n\nWhat we did: {result.details}\n\n"
                  f"No action is needed from you."),
     } for person in result.notify if person != owner]
@@ -267,8 +310,8 @@ def rollback_notices(fixes: list[tuple[ActionRecord, UndoResult]],
         n = len(items)
         notes.append({
             "to": person,
-            "subject": f"Fixed: {n} change{'s' if n != 1 else ''} by {owner}'s AI assistant",
-            "body": (f"Hi,\n\nSorry about that! {owner} rolled back what their AI assistant "
+            "subject": f"Fixed: {n} change{'s' if n != 1 else ''} by {owner_name()}'s AI assistant",
+            "body": (f"Hi,\n\nSorry about that! {owner_name()} rolled back what their AI assistant "
                      f"did recently. Here is what was fixed for you:\n\n" + "\n".join(items)
                      + "\n\nNo action is needed from you."),
         })
