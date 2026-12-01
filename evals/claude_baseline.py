@@ -63,8 +63,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def load_dotenv(path: Path = REPO_ROOT / ".env") -> None:
     """Minimal .env reader (no extra dependency). Existing environment variables
-    win; values are never printed."""
-    if not path.is_file():
+    win; values are never printed. Tests set CTRLZ_NO_DOTENV so a real .env can't leak in."""
+    if (os.environ.get("CTRLZ_NO_DOTENV") and path == REPO_ROOT / ".env") or not path.is_file():
         return
     for line in path.read_text().splitlines():
         line = line.strip()
