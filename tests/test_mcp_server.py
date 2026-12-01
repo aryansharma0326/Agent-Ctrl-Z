@@ -390,6 +390,21 @@ def test_emails_that_never_go_out_never_get_receipts(server, outbox, ending):
     assert outbox.receipts_to == []
 
 
+def test_two_copies_of_the_server_send_each_receipt_once(server, outbox, monkeypatch):
+    """In the live run each person got the same receipt two to four times: Claude Desktop
+    had several copies of the server running, and each copy's sender loop saw the email
+    go out before any of them crossed it off. Now a copy must claim it before sending."""
+    from core import receipts
+    outbox.send("awaiting_approval", {"reasons": ["4 recipients not in your contacts (+6)"]})
+    out = mcp_server.send_email(["aryan@test.com"], "Hold test", "x", "Email Aryan")
+    outbox.status["msg_1"] = "sent"                 # the owner approved it
+    seen_by_both = receipts.waiting(server)         # both copies look before either sends
+    monkeypatch.setattr(receipts, "waiting", lambda conn: list(seen_by_both))
+    first = receipts.send_due_receipts(server)
+    second = receipts.send_due_receipts(server)
+    assert first["sent"] == [out["action_id"]] and second["sent"] == []
+    assert outbox.receipts_to == ["aryan@test.com"]
+
 def test_receipt_sender_only_starts_when_emails_can_be_tracked(monkeypatch):
     monkeypatch.delattr(mcp_server.email_tools, "email_status", raising=False)
     assert mcp_server.start_receipt_sender() is None
