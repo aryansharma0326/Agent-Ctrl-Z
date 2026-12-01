@@ -43,7 +43,8 @@ def load_dotenv(path: Path = ROOT / ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-load_dotenv()
+if not os.environ.get("CTRLZ_NO_DOTENV"):     # tests set this so a real .env can't leak in
+    load_dotenv()
 
 from core import llm                                                       # noqa: E402
 from core.action_log import owner_email                                    # noqa: E402
