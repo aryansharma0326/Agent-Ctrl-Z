@@ -80,11 +80,11 @@ def _restore_updated(action: ActionRecord) -> UndoResult:
     title = _title(before, event_id)
     current = calendar_get(event_id)
     if current is None:
-        return _result(action, False, f"'{title}' has been cancelled since the agent changed "
+        return _result(action, False, f"'{title}' has been cancelled since the AI assistant changed "
                                       "it, so its old details can't be put back.")
     fixes = _differences(current, before)
     if not fixes:
-        return _result(action, True, f"'{title}' already matches how it was before the agent "
+        return _result(action, True, f"'{title}' already matches how it was before the AI assistant "
                                      "changed it, so nothing needed to change.")
     get_backend().update_event(event_id, fixes)
     security.after_change("restore", calendar_get(event_id))          # counts as a change
@@ -97,9 +97,9 @@ def _restore_updated(action: ActionRecord) -> UndoResult:
 def _remove_created(action: ActionRecord) -> UndoResult:
     title = _title(action.after, action.target_id)
     if calendar_cancel(action.target_id)["before"] is None:
-        return _result(action, False, f"Couldn't find '{title}', the event the agent created, "
+        return _result(action, False, f"Couldn't find '{title}', the event the AI assistant created, "
                                       "so nothing was removed.")
-    return _result(action, True, f"Removed '{title}', which the agent had created.",
+    return _result(action, True, f"Removed '{title}', which the AI assistant had created.",
                    notify=action.affected_people)
 
 
