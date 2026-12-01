@@ -241,7 +241,7 @@ def test_send_email_builds_a_proper_message(google):
     sent = google_api.send_email(["aryan@gmail.com", "v@gmail.com"], "Meeting off", "No meeting")
     msg = gmail.sent[-1]["msg"]
     assert msg["To"] == "aryan@gmail.com, v@gmail.com" and msg["Subject"] == "Meeting off"
-    assert msg.get_payload().strip() == "No meeting"
+    assert msg.get_payload(decode=True).decode().strip() == "No meeting"
     assert sent["thread_id"] and sent["message_id_header"] == msg["Message-ID"]
 
 
@@ -336,3 +336,13 @@ def test_google_emails_can_be_switched_off_with_a_setting(google, monkeypatch):
 def test_unknown_notify_setting_falls_back_to_emailing_everyone(monkeypatch):
     monkeypatch.setenv("CTRLZ_GOOGLE_NOTIFY", "loudly")
     assert google_api._notify() == "all"
+
+def test_long_lines_are_not_broken_into_pieces(google):
+    """Receipts arrived broken mid-sentence (quoted-printable soft line breaks shown as
+    real ones). Sent as base64, a long line comes back exactly as written."""
+    _, gmail = google
+    line = "Varuni's AI assistant just created 'Test A' (Wed Dec 2, 3:00 PM\u20134:00 PM Eastern time)."
+    google_api.send_email(["aryan@gmail.com"], "Receipt", line)
+    msg = gmail.sent[-1]["msg"]
+    assert msg["Content-Transfer-Encoding"] == "base64"
+    assert msg.get_payload(decode=True).decode().strip() == line
