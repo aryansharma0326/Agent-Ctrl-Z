@@ -29,7 +29,7 @@ def test_receipt_says_what_happened_and_has_a_personal_link(action):
     receipts = rc.make_receipts(action, OWNER)
     assert [r["to"] for r in receipts] == ["aryan@test.com", "visista@test.com"]
     body = receipts[0]["body"]
-    assert "cancelled 'CS 598 demo prep' (Fri Nov 20, 3:00 PM–4:00 PM UTC-5)" in body
+    assert "cancelled 'CS 598 demo prep' (Fri Nov 20, 3:00 PM–4:00 PM Eastern time)" in body
     assert '"Clear my Friday"' in body and receipts[0]["flag_link"] in body
     assert receipts[0]["flag_link"] != receipts[1]["flag_link"]
 
@@ -39,7 +39,7 @@ def test_describe_a_moved_event_and_an_email():
                          after={**DEMO, "start": "2026-11-27T15:00:00-05:00",
                                 "end": "2026-11-27T16:00:00-05:00"},
                          affected_people=[], instruction="x")
-    assert rc.describe(moved).endswith("now Fri Nov 27, 3:00 PM–4:00 PM UTC-5")
+    assert rc.describe(moved).endswith("now Fri Nov 27, 3:00 PM–4:00 PM Eastern time")
     email = ActionRecord(tool="email.send", target_id="msg_1", before=None,
                          after={"id": "msg_1", "subject": "Meeting cancelled"},
                          affected_people=[], instruction="x")
@@ -217,3 +217,30 @@ def test_owner_screens_say_sent_an_email_not_sent_you_an_email():
                          after={"subject": "Meeting cancelled"}, affected_people=[], instruction="x")
     assert rc.describe(email) == "sent you an email: 'Meeting cancelled'"            # receipts
     assert rc.describe(email, for_owner=True) == "sent an email: 'Meeting cancelled'"  # owner
+
+
+def test_receipt_names_the_owner_and_says_why_it_was_sent(action, monkeypatch):
+    """People trust a note from "Varuni" more than one from an email address, and a
+    one-line reason ("you're getting this because...") makes it look less like phishing."""
+    monkeypatch.setenv("OWNER_NAME", "Varuni")
+    r = rc.make_receipts(action, OWNER)[0]
+    assert r["subject"] == "Varuni's AI assistant cancelled 'CS 598 demo prep'"
+    assert r["body"].startswith("Hi,\n\nVaruni's AI assistant just cancelled")
+    assert 'What Varuni asked it: "Clear my Friday"' in r["body"]
+    assert "You're getting this because Varuni (varuni@test.com) uses Ctrl-Z" in r["body"]
+
+
+def test_without_a_name_the_owner_email_is_used(action, monkeypatch):
+    monkeypatch.delenv("OWNER_NAME", raising=False)
+    r = rc.make_receipts(action, OWNER)[0]
+    assert r["subject"] == "varuni@test.com's AI assistant cancelled 'CS 598 demo prep'"
+    assert "because varuni@test.com uses Ctrl-Z" in r["body"]
+
+
+def test_times_in_the_owners_zone_say_its_name_in_summer_too(monkeypatch):
+    summer = {**DEMO, "start": "2026-07-10T15:00:00-04:00", "end": "2026-07-10T16:00:00-04:00"}
+    assert rc._when(summer).endswith("4:00 PM Eastern time")
+    monkeypatch.setenv("CTRLZ_TIMEZONE", "Asia/Dubai")
+    assert rc._when(DEMO).endswith("UTC-5")                     # not the owner's zone now
+    dubai = {**DEMO, "start": "2026-11-24T10:00:00+04:00", "end": "2026-11-24T10:30:00+04:00"}
+    assert rc._when(dubai).endswith("10:30 AM UAE time")
