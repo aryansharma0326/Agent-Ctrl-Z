@@ -329,12 +329,20 @@ def send_due_receipts(conn) -> dict[str, list[str]]:
         except Exception:
             continue                       # try again next time
         if status == "sent":
-            deliver_receipts(action)
-            done["sent"].append(action_id)
+            outcome = "sent"
         elif action is None or status is None or status in NEVER_SENT:
-            done["dropped"].append(action_id)
+            outcome = "dropped"
         else:
             continue                       # still held or waiting for approval
-        conn.execute("DELETE FROM waiting_receipts WHERE action_id = ?", (action_id,))
+        # Claim the row before sending. Claude Desktop can run more than one copy of the
+        # server, each with its own sender loop; only the copy whose delete removed the
+        # row sends, so everyone gets each receipt once.
+        claimed = conn.execute("DELETE FROM waiting_receipts WHERE action_id = ?",
+                               (action_id,)).rowcount == 1
         conn.commit()
+        if not claimed:
+            continue                       # another copy got there first
+        if outcome == "sent":
+            deliver_receipts(action)
+        done[outcome].append(action_id)
     return done
