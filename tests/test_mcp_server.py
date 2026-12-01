@@ -405,3 +405,21 @@ def test_claude_is_told_to_give_a_self_contained_instruction():
     for tool in ("cancel_event", "update_event", "create_event", "send_email"):
         doc = getattr(mcp_server, tool).__doc__
         assert "complete enough to understand" in doc, tool
+
+
+def test_owner_is_pointed_to_their_page_not_a_terminal_command(server, outbox, monkeypatch):
+    """A non-technical owner can't use `python -m ...`. With the web app set up
+    (APP_PASSWORD), Claude is told to point them to Emails to approve instead."""
+    monkeypatch.setenv("APP_PASSWORD", "demo")
+    outbox.send("awaiting_approval", {"reasons": ["4 recipients not in your contacts (+6)"]})
+    out = mcp_server.send_email(["a@x.com"], "Hold test", "x", "Email them")
+    assert "localhost:8000/emails" in out["message"] and "don't show them the command" in out["message"]
+    assert "Never show them terminal commands" in mcp_server.INSTRUCTIONS
+
+
+def test_without_the_web_app_the_command_is_still_given(server, outbox, monkeypatch):
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
+    outbox.send("awaiting_approval", {"reasons": ["mentions grades (+2)"]})
+    out = mcp_server.send_email(["a@x.com"], "Grades", "x", "Email them")
+    assert "/emails" not in out["message"]
+    assert "python -m google_tools.approvals approve msg_1" in out["message"]
