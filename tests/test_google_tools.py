@@ -438,7 +438,8 @@ def test_undo_twice_while_held_says_already_stopped(friday):
     action = _email_action(email_tools.email_send(TEAM_TO, "Meeting off", "b"))
     undo_email(action)
     again = undo_email(action)
-    assert not again.success and "already stopped" in again.details
+    assert again.success and "already stopped" in again.details and again.notify == []
+    assert _sent() == []
 
 
 def test_undo_after_it_went_out_sends_a_correction_in_the_same_thread(friday):

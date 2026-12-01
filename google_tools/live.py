@@ -146,7 +146,7 @@ def login_problem() -> str | None:
                     "Run: python google_tools/live.py setup")
         except Exception as exc:
             return f"Couldn't reach Google to renew the login ({exc}). Check the internet."
-        google_auth.TOKEN_FILE.write_text(creds.to_json())
+        google_auth.save_credentials(creds)
     return None
 
 
@@ -161,7 +161,7 @@ def fresh_login() -> None:
     flow = InstalledAppFlow.from_client_secrets_file(str(google_auth.CREDENTIALS_FILE),
                                                      google_auth.SCOPES)
     creds = flow.run_local_server(port=0, prompt="consent")
-    google_auth.TOKEN_FILE.write_text(creds.to_json())
+    google_auth.save_credentials(creds)
     google_auth.calendar_service.cache_clear()
     google_auth.gmail_service.cache_clear()
 
@@ -223,7 +223,8 @@ def setup(ask: Callable[[str], str] = input, login: Callable[[], None] = fresh_l
     print("1. Google login")
     if not _token_exists() or _yes(ask, "   Log in to Google again now? A login lasts 7 days, "
                                         "so a fresh one covers the demo. [Y/n] "):
-        print("   Your browser opens: log in as the owner account and allow access.")
+        print("   Your browser opens: log in as the owner account, tick EVERY box Google shows, "
+              "and allow access.")
         login()
         updates["CTRLZ_GOOGLE_LOGIN"] = date.today().isoformat()
     owner = owner_of().strip().lower()
@@ -307,6 +308,13 @@ def check(out: Callable[[str], None] = print) -> bool:
         actual = google_owner()
         line(actual == owner, f"account: {actual}" if actual == owner
              else f"logged in as {actual}, but OWNER_EMAIL is {owner}: run setup")
+    if problem is None:
+        from google_tools import google_auth
+        if google_auth.METADATA_SCOPE in google_auth.granted_scopes():
+            out("  [ok] can read sent emails' headers, so corrections join the recipients' thread")
+        else:
+            out("  [--] corrections may arrive as a separate email for recipients: run setup, "
+                "log in again and tick every box")
     if values.get("CTRLZ_GOOGLE_LOGIN"):
         ends = date.fromisoformat(values["CTRLZ_GOOGLE_LOGIN"]) + timedelta(days=LOGIN_DAYS)
         left = (ends - date.today()).days
