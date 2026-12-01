@@ -244,3 +244,31 @@ def test_an_email_with_a_bad_link_is_not_sent_or_held():
         email_tools.email_send([ARYAN], "Hi", "click javascript:steal()")
     fake_google._load()
     assert fake_google.SENT_EMAILS == []
+
+def test_our_own_receipt_links_are_not_test_opened(monkeypatch):
+    """Live: through ngrok, the test visit to a Flag link answered error 400 although the
+    page opened fine, so no receipt was sent. Links to APP_URL are ours: trust them."""
+    monkeypatch.setenv("CTRLZ_CHECK_LINKS_ONLINE", "1")
+    monkeypatch.setenv("APP_URL", "https://demo-tunnel.ngrok-free.dev")
+    monkeypatch.setattr(security, "_answers", lambda url: 400)
+    security.check_links(["https://demo-tunnel.ngrok-free.dev/receipt_flag?a=1"], [ARYAN])
+    with pytest.raises(ValueError, match=r"error 400"):          # other links still checked
+        security.check_links(["https://other.example.org/x"], [ARYAN])
+
+
+def test_a_refused_head_is_tried_again_as_a_normal_visit(monkeypatch):
+    import urllib.error
+    calls = []
+
+    class Resp:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def fake_open(req, timeout):
+        calls.append(req.get_method())
+        if req.get_method() == "HEAD":
+            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
+        return Resp()
+    monkeypatch.setattr(security.urllib.request, "urlopen", fake_open)
+    assert security._answers("https://x.example.org/") == 200 and calls == ["HEAD", "GET"]
