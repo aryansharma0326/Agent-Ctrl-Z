@@ -213,10 +213,30 @@ def _yes(ask: Callable[[str], str], question: str, default: bool = True) -> bool
     return default if not answer else answer.startswith("y")
 
 
+def claude_desktop_running() -> bool:
+    """True if Claude Desktop is open on this Mac or Windows computer (False if unsure)."""
+    try:
+        if sys.platform == "darwin":
+            return subprocess.run(["pgrep", "-x", "Claude"], capture_output=True).returncode == 0
+        if sys.platform.startswith("win"):
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Claude.exe"],
+                                 capture_output=True, text=True).stdout
+            return "Claude.exe" in out
+    except Exception:
+        pass
+    return False
+
+
 def setup(ask: Callable[[str], str] = input, login: Callable[[], None] = fresh_login,
-          owner_of: Callable[[], str] = google_owner) -> dict[str, str]:
+          owner_of: Callable[[], str] = google_owner,
+          claude_running: Callable[[], bool] = claude_desktop_running) -> dict[str, str]:
     print("Live demo setup. Quit Claude Desktop first if it's open, so nothing is using "
           "the databases.\n")
+    if claude_running():
+        # Live: setup moved the databases while Claude Desktop held the old ones open,
+        # so every action after that failed with "attempt to write a readonly database".
+        print("   WARNING: Claude Desktop is open. Quit it now (Mac: Cmd+Q, Windows: End task),\n"
+              "   or its Ctrl-Z server keeps using the old databases and can't log anything.\n")
     current = read_env()
     updates: dict[str, str | None] = {}
 
