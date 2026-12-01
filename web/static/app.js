@@ -151,6 +151,9 @@ async function resetDemo() {
   if (!confirm("Start the demo over? This brings back the example situations.")) return;
   await api("/api/demo/reset", { method: "POST" }); toast("Demo restarted"); refresh();
 }
+// After a button changes something, reload the page so lists, badges and counts match
+// (a short pause first, so the person sees what happened).
+function refreshSoon() { setTimeout(() => { state.overview = null; render(); }, 1600); }
 async function refresh() { state.overview = await api("/api/overview").catch(() => state.overview); render(); }
 
 async function render() {
@@ -218,6 +221,10 @@ const ADVICE = {
 };
 function attentionCard(it, inDetail) {
   const [cls, ic, title] = ADVICE[it.recommendation] || ADVICE.look;
+  // Only suspicious messages (someone trying to give the AI orders): no one-click undo
+  // here. The owner can still undo it from the details page after reading it.
+  const onlySuspicious = it.flags.length > 0 && it.flags.every(f => f.label === "suspicious");
+  const undoHere = it.plan.can_undo && !(onlySuspicious && !inDetail);
   const result = h("div");
   const body = h("div", { class: `card attn r-${it.recommendation}` },
     inDetail ? h("h2", {}, "What people said") : h("div", { class: "attn-head" },
@@ -236,10 +243,12 @@ function attentionCard(it, inDetail) {
     it.plan.can_undo ? h("p", { class: "plan" }, h("b", {}, "If you undo it: "), it.plan.explanation,
       it.plan.will_tell.length ? ` ${namesList(it.plan.will_tell)} will get a short note saying it's fixed.` : "") : null,
     h("div", { class: "btns" },
-      h("button", { class: it.recommendation === "undo" ? "btn btn-primary" : "btn btn-quiet", disabled: !it.plan.can_undo,
+      h("button", { class: it.recommendation === "undo" ? "btn btn-primary" : "btn btn-quiet", disabled: !undoHere,
+        title: onlySuspicious && !inDetail ? "Read it first: open See details to undo it" : null,
         onclick: e => decide(e, it, "undo", body, result) }, icon("rewind"), "Undo it"),
       h("button", { class: it.recommendation === "keep" ? "btn btn-primary" : "btn btn-quiet", onclick: e => decide(e, it, "keep", body, result) }, icon("check"), "Keep it"),
       inDetail ? null : h("a", { class: "linkbtn", href: `/activity/${encodeURIComponent(it.id)}`, "data-link": true }, "See details")),
+    onlySuspicious && !inDetail && it.plan.can_undo ? h("p", { class: "faint" }, "This message looked like someone trying to give the AI orders. Read it first, then undo it from See details if you still want to.") : null,
     result);
   return body;
 }
@@ -252,6 +261,7 @@ async function decide(e, it, what, card, result) {
     else { result.replaceChildren(h("div", { class: "done-note bad" }, h("b", {}, "The undo didn't go through. "), r.details)); }
     state.overview = await api("/api/overview").catch(() => state.overview);
     document.querySelector(".nav") && document.querySelector(".side").replaceWith(shell(h("div")).querySelector(".side"));
+    refreshSoon();
   } catch (err) { result.replaceChildren(h("div", { class: "done-note bad" }, err.message)); card.querySelectorAll("button").forEach(b => b.disabled = false); }
 }
 async function attentionPage() {
@@ -269,7 +279,8 @@ function rows(list) {
   return h("div", { class: "rows" }, list.map(a => h("a", { class: "row-link", href: `/activity/${encodeURIComponent(a.id)}`, "data-link": true },
     h("span", { class: `icon-badge ${a.icon === "email" ? "email" : ""}` }, icon(a.icon)),
     h("span", { class: "row-main" }, h("span", { class: "s" }, a.sentence),
-      h("span", { class: "faint" }, a.people.length ? `Affects ${namesList(a.people)}` : "Only affects you")),
+      h("span", { class: "faint" }, a.people.length ? `Affects ${namesList(a.people)}` : "Only affects you"),
+      a.undo ? h("span", { class: "faint" }, a.undo.nothing ? `Checked by you ${ago(a.undo.time)}: ${a.undo.fix.toLowerCase()}` : `Undone by you ${ago(a.undo.time)} · ${a.undo.fix}`) : null),
     h("span", { class: "row-end" }, chip(a.status_label, a.status_tone), h("span", { class: "faint" }, ago(a.time))))));
 }
 async function activityPage() {
@@ -283,7 +294,7 @@ async function activityPage() {
 async function detailPage(id) {
   const d = await api(`/api/actions/${encodeURIComponent(id)}`);
   const result = h("div");
-  const canUndo = d.plan.can_undo && d.status !== "undone";
+  const canUndo = d.plan.can_undo && !["undone", "no_change"].includes(d.status);
   const change = d.icon === "email"
     ? h("div", { class: "stack" }, h("div", { class: "tile" }, mailTile(), h("div", { class: "what" }, h("b", {}, d.email.subject || "(no subject)"), h("span", { class: "muted" }, `To ${namesList(d.people)}`))),
         h("div", { class: "mail-preview" }, d.email.body || "(empty)"))
@@ -307,13 +318,13 @@ async function detailPage(id) {
           d.added.length ? h("p", { class: "muted" }, `Added: ${namesList(d.added)}`) : null,
           d.removed.length ? h("p", { class: "muted" }, `Removed: ${namesList(d.removed)}`) : null),
         d.flags.length ? attentionCard(d, true) : null,
-        !d.flags.length && d.status !== "undone" ? h("div", { class: "card stack" }, h("h2", {}, "Undo this"),
+        !d.flags.length && !["undone", "no_change"].includes(d.status) ? h("div", { class: "card stack" }, h("h2", {}, "Undo this"),
           h("p", { class: "muted" }, d.plan.explanation),
           h("div", { class: "btns" }, h("button", { class: "btn btn-primary", disabled: !canUndo, onclick: async e => {
             e.target.disabled = true;
             try { const r = await api(`/api/actions/${encodeURIComponent(id)}/undo`, { method: "POST" });
               result.replaceChildren(h("div", { class: r.success ? "done-note" : "done-note bad" }, h("b", {}, r.success ? "Undone. " : "The undo didn't go through. "), r.details));
-              if (r.success) toast("Undone");
+              if (r.success) { toast("Undone"); refreshSoon(); }
             } catch (err) { result.replaceChildren(h("div", { class: "done-note bad" }, err.message)); }
           } }, icon("rewind"), "Undo it")), result) : null,
         d.results.length ? h("div", { class: "card stack" }, h("h2", {}, "Undo history"),
@@ -339,7 +350,7 @@ async function undoAllPage() {
     runBtn.disabled = true;
     try { const r = await api("/api/rollback", { method: "POST", body: JSON.stringify({ since: plan.since, until: plan.until, fingerprint: plan.fingerprint }) });
       result.replaceChildren(h("div", { class: r.failed.length ? "done-note bad" : "done-note" }, h("b", {}, r.summary), r.failed.length ? ` ${r.failed.join(" ")}` : ""));
-      toast("Undone"); state.overview = await api("/api/overview").catch(() => state.overview);
+      toast("Undone"); refreshSoon();
     } catch (err) { result.replaceChildren(h("div", { class: "done-note bad" }, err.message)); runBtn.disabled = false; }
   } }, icon("rewind"), "Undo all of this");
   return h("div", {},
@@ -354,7 +365,7 @@ async function undoAllPage() {
       h("aside", { class: "rail" }, h("div", { class: "card stack" },
         h("h2", {}, "What will happen"), h("p", { class: "summary-line", style: "margin:0;font-size:1.25rem" }, plan.summary),
         runBtn, h("span", { class: "faint" }, "Nothing changes until you press this."), result)))
-      : h("div", { class: "card empty", style: "margin-top:24px" }, icon("check"), h("p", { class: "muted" }, "Your assistant didn't do anything in that time.")));
+      : h("div", { class: "card empty", style: "margin-top:24px" }, icon("check"), h("p", { class: "muted" }, "Nothing left to undo in that time. Anything your assistant did then has already been undone, or needed nothing.")));
 }
 
 /* ---------- Emails to approve ---------- */
@@ -379,6 +390,7 @@ async function choose(card, id, decision) {
   try { await api(`/api/emails/${encodeURIComponent(id)}/${decision}`, { method: "POST" });
     card.append(h("div", { class: "done-note" }, decision === "approve" ? "Sent. It goes out in a moment." : "Not sent. Nobody will receive it."));
     toast(decision === "approve" ? "Sent" : "Not sent");
+    refreshSoon();
   } catch (err) { card.append(h("div", { class: "done-note bad" }, err.message)); }
 }
 
