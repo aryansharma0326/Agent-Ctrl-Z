@@ -235,7 +235,7 @@ def test_rolling_back_a_denied_email_is_done_and_tells_nobody(tmp_path):
     db.save_action(conn, action)
     since = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(timespec="seconds")
     report = session_rollback.run_rollback(conn, session_rollback.plan_rollback(conn, since))
-    assert report.failed == [] and len(report.undone) == 1
-    assert "never went out" in report.undone[0]["details"]
+    assert report.failed == [] and len(report.nothing_needed) == 1
+    assert "never went out" in report.nothing_needed[0]["details"]
     assert report.told_its_fixed == [] and _agent_emails_sent() == []
-    assert db.get_action(conn, action.action_id).status == "undone"
+    assert db.get_action(conn, action.action_id).status == "no_change"
