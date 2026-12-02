@@ -6,3 +6,4 @@ google-auth-oauthlib
 fastapi
 uvicorn
 httpx
+matplotlib  # evals/plot_pipeline_summary.py draws the results charts
