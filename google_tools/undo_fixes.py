@@ -11,7 +11,7 @@ if a restore can't be done, success=False and the router falls back to group rep
 """
 from datetime import datetime
 
-from google_tools import email_tools, security
+from google_tools import content_check, email_tools, security
 from google_tools.backend import get_backend
 from google_tools.calendar_tools import (EDITABLE, NEW_YORK, _read_time, calendar_cancel,
                                          calendar_create, calendar_get)
@@ -35,7 +35,8 @@ def _when(event: dict) -> str:
 
 
 def _title(event: dict | None, fallback: str) -> str:
-    return (event or {}).get("summary") or fallback
+    """The meeting's title for messages people read, with any profanity masked."""
+    return content_check.mask_text((event or {}).get("summary") or fallback)
 
 
 def _result(action: ActionRecord, success: bool, details: str, notify=None,
@@ -143,13 +144,15 @@ def _email_result(action: ActionRecord, fix_type: str, success: bool, details: s
 def undo_email(action: ActionRecord) -> UndoResult:
     """Stop the email if it's still being held, otherwise send a correction.
     The correction is a fixed message (never the flag text), sent as a reply in the same
-    thread, to the people in affected_people. Never raises."""
+    thread, to the people in affected_people. If the email used offensive language, the
+    correction is an apology that doesn't repeat it (content_check.py). Never raises."""
     try:
         if action.tool != "email.send":
             return _email_result(action, "email_correction", False,
                                  f"undo_email only undoes emails, not {action.tool}.")
         email_id = action.target_id
-        subject = (action.after or {}).get("subject") or "(no subject)"
+        raw_subject = (action.after or {}).get("subject") or "(no subject)"
+        subject = content_check.mask_text(raw_subject)      # for messages people read
 
         waiting = email_tools.email_status(email_id) == "awaiting_approval"
         if email_tools.stop_held_email(email_id):
@@ -180,9 +183,22 @@ def undo_email(action: ActionRecord) -> UndoResult:
             return _email_result(action, "email_correction", False,
                                  f"The email '{subject}' already went out, but there's no one "
                                  "to send a correction to.")
-        get_backend().send_email(people, f"Re: {subject}",
-                                 CORRECTION_BODY.format(subject=subject), reply_to=original)
         n = len(people)
+        if content_check.introduced(action):
+            # Offensive language: an apology, never repeating the words. If the subject is
+            # the offensive part, the apology gets its own subject (no "Re: f**k ...").
+            if content_check.offensive_words(raw_subject):
+                get_backend().send_email(people, content_check.APOLOGY_SUBJECT,
+                                         content_check.APOLOGY_BODY)
+            else:
+                get_backend().send_email(people, f"Re: {raw_subject}", content_check.APOLOGY_BODY,
+                                         reply_to=original)
+            return _email_result(action, "email_correction", True,
+                                 f"The email '{subject}' had already gone out and used language "
+                                 f"that wasn't appropriate, so an apology went to {n} "
+                                 f"{'person' if n == 1 else 'people'}: {_people(people)}.")
+        get_backend().send_email(people, f"Re: {raw_subject}",
+                                 CORRECTION_BODY.format(subject=raw_subject), reply_to=original)
         return _email_result(action, "email_correction", True,
                              f"The email '{subject}' had already gone out, so a correction "
                              f"asking people to ignore it went to {n} "

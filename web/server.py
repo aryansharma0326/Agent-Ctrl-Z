@@ -55,7 +55,7 @@ from core.session_rollback import plan_rollback, run_rollback              # noq
 from core.undo_router import plan_undo, route_undo                         # noqa: E402
 from google_tools import email_tools                                       # noqa: E402
 from google_tools.backend import using_real_google                         # noqa: E402
-from repair.dashboard_helpers import dismiss_flags                         # noqa: E402
+from repair.dashboard_helpers import MustUndo, dismiss_flags              # noqa: E402
 from core.signing import matches, sign                                      # noqa: E402
 from shared import db                                                      # noqa: E402
 
@@ -226,6 +226,8 @@ def plain_plan(strategy: str, conflict: str | None, explanation: str, people: in
 
 
 def plain_reason(item) -> str:
+    if getattr(item, "must_undo", None):          # offensive content: Keep is off
+        return item.must_undo
     names = [name_of(p) for p in item.reporters]
     if item.recommendation == "undo":
         text = f"{_join(names)} {'says' if len(names) == 1 else 'say'} this causes a problem."
@@ -320,6 +322,7 @@ def attention_item(conn, item) -> dict:
         **brief(action, len(item.flags)),
         "recommendation": item.recommendation,      # undo | look | keep
         "reason": plain_reason(item),
+        "must_undo": getattr(item, "must_undo", None),   # set = Keep isn't allowed
         "flags": [{**person(f.flagged_by), "label": f.label,
                    "chip": LABEL_CHIPS.get(f.label, (f.label, "neutral"))[0],
                    "tone": LABEL_CHIPS.get(f.label, (f.label, "neutral"))[1],
@@ -424,7 +427,10 @@ def keep(action_id: str) -> dict:
         raise HTTPException(404, "That action doesn't exist.")
     if action.status != "flagged":
         raise HTTPException(409, "Nothing to keep: this one isn't waiting for you.")
-    dismiss_flags(conn, action_id)
+    try:
+        dismiss_flags(conn, action_id)
+    except MustUndo as exc:
+        raise HTTPException(409, str(exc)) from None
     return {"success": True}
 
 
