@@ -97,6 +97,27 @@ def test_setup_logs_in_when_there_is_no_login_yet(home, monkeypatch):
     assert logins == [1]
 
 
+def test_a_cut_off_public_address_is_refused(home, monkeypatch):
+    """Seen live, Nov 30: the pasted ngrok address lost '.ngrok-free.dev'."""
+    assert live.public_address_problem("https://haven-effort-showroom.ngrok-free.dev") is None
+    assert "no domain ending" in live.public_address_problem("https://haven-effort-showroom")
+    assert "https://" in live.public_address_problem("http://x.ngrok-free.dev")
+    assert "not this computer" in live.public_address_problem("https://localhost.localhost")
+    monkeypatch.setattr(live, "_token_exists", lambda: True)
+    values = live.setup(ask=answers("n", "varuni@gmail.com", "2", "https://haven-effort-showroom",
+                                    "https://haven-effort-showroom.ngrok-free.dev"),
+                        login=lambda: None, owner_of=lambda: "you@gmail.com")
+    assert values["APP_URL"] == "https://haven-effort-showroom.ngrok-free.dev"
+
+
+def test_check_flags_a_cut_off_public_address(home, monkeypatch):
+    (home / ".env").write_text("USE_REAL_GOOGLE=1\nAPP_URL=https://haven-effort-showroom\n")
+    monkeypatch.setattr(live, "login_problem", lambda: "Not logged in")
+    lines = []
+    assert live.check(out=lines.append) is False
+    assert any("[!!] APP_URL https://haven-effort-showroom won't work" in l for l in lines)
+
+
 def test_fake_actions_are_found(home):
     from shared import db
     conn = db.connect(home / "undo.db")
