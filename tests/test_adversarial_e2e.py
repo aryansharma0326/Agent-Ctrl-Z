@@ -734,3 +734,28 @@ def test_undo_move_into_slot_the_owner_filled_by_hand_reschedules_not_double_boo
                 and aware(dentist["start"]) < aware(now["end"])), f"[{shape}] owner double-booked"
     assert [to for to, _ in emails] == [[GUEST]], f"[{shape}] wrong people told: {emails}"
     assert "Tue Mar 5, 3:00 PM–4:00 PM" in emails[0][1], f"[{shape}] email lacks the new time"
+
+
+def test_owner_event_marked_free_does_not_block_the_plain_undo(conn, calendar_shape):
+    """The other side: an event the owner marked 'free' (Show me as: available) doesn't
+    take up their time, so undoing the move puts the meeting back exactly."""
+    from google_tools import calendar_tools
+    shape, cal, owner = calendar_shape
+    created = calendar_tools.calendar_create(
+        {"summary": "Project sync", "start": f"{TUE}T14:00:00", "end": f"{TUE}T15:00:00",
+         "attendees": [GUEST]})
+    meeting = created["after"]["id"]
+    moved = calendar_tools.calendar_update(
+        meeting, {"start": f"{TUE}T16:00:00", "end": f"{TUE}T17:00:00"})
+    move = log_action(conn, "calendar.update_event", meeting, moved, "Move it to 4-5 PM")
+    if shape == "google":
+        from tests.test_google_api import _add
+        _add(cal, "Focus time", f"{TUE}T14:00:00", f"{TUE}T15:00:00", transparency="transparent")
+    else:
+        fake_google.insert_event({"summary": "Focus time", "start": f"{TUE}T14:00",
+                                  "end": f"{TUE}T15:00", "transparency": "transparent"})
+    plan = router.plan_undo(conn, move.action_id)
+    assert plan.strategy == "exact_restore", f"[{shape}] {plan.explanation}"
+    result = router.route_undo(conn, move.action_id)
+    assert result.success, f"[{shape}] {result.details}"
+    assert calendar_tools.calendar_get(meeting)["start"][11:16] == "14:00"
