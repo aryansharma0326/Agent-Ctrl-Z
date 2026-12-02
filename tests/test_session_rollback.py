@@ -155,7 +155,7 @@ def test_created_event_a_person_edited_is_skipped(cal):
     act(cal.conn, s.CREATE, "evt_new", None, NEW, 5)
     cal.calendar["evt_new"] = {**NEW, "description": "agenda added by Sam"}
     [step] = s.plan_rollback(cal.conn, at(0), at(30)).steps
-    assert not step.will_run and "edited the event the agent created" in step.skip_reason
+    assert not step.will_run and "edited the event the AI assistant created" in step.skip_reason
 
 
 def test_created_then_removed_needs_no_work(cal):
@@ -228,8 +228,9 @@ def test_created_then_removed_is_closed_without_calling_google(cal, sent):
     a1 = act(cal.conn, s.CREATE, "evt_new", None, NEW, 1)
     a2 = act(cal.conn, s.CANCEL, "evt_new", NEW, None, 2)
     report = s.run_rollback(cal.conn, s.plan_rollback(cal.conn, at(0), at(30)))
-    assert cal.calls == [] and len(report.undone) == 1 and sent == []
-    assert {db.get_action(cal.conn, x.action_id).status for x in (a1, a2)} == {"undone"}
+    assert cal.calls == [] and len(report.nothing_needed) == 1 and sent == []
+    assert report.undone == []                       # nothing was changed, so not "undone"
+    assert {db.get_action(cal.conn, x.action_id).status for x in (a1, a2)} == {"no_change"}
 
 
 def test_flaggers_are_passed_to_group_repair(cal, sent, monkeypatch):
@@ -251,7 +252,8 @@ def test_rollback_of_an_email_that_never_went_out_counts_as_done(cal, sent, monk
     act(cal.conn, "email.send", "msg_1", None, {"id": "msg_1", "subject": "Meeting cancelled"}, 1,
         people=[f"p{i}@x.com" for i in range(9)])
     plan = s.plan_rollback(cal.conn, at(0), at(30))
-    assert plan.summary() == "Will undo 1 change (1 agent action). Nobody needs to be told."
+    assert plan.summary() == "Nothing to undo: 1 change already needs nothing. Nobody needs to be told."
     report = s.run_rollback(cal.conn, plan)
-    assert report.failed == [] and len(report.undone) == 1 and cal.calls == []
-    assert report.summary() == "Undid 1 change. Nobody needed to be told."
+    assert report.failed == [] and report.undone == [] and cal.calls == []
+    assert len(report.nothing_needed) == 1
+    assert report.summary() == "Undid 0 changes, 1 needed nothing. Nobody needed to be told."

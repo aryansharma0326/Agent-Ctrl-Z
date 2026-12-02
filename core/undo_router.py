@@ -146,7 +146,7 @@ def _undo_create(action: ActionRecord) -> UndoResult:
                                        "so nothing was removed.")
     title = result["before"].get("summary", action.target_id)
     return UndoResult(action_id=action.action_id, fix_type="exact_restore", success=True,
-                      details=f"Removed '{title}', which the agent had created.",
+                      details=f"Removed '{title}', which the AI assistant had created.",
                       notify=action.affected_people)
 
 
@@ -221,9 +221,11 @@ def plan_undo(conn, action_id: str) -> UndoPlan:
     action = db.get_action(conn, action_id)
     if action is None:
         return UndoPlan(action_id, False, "none", f"No action with id {action_id}.")
-    if action.status == "undone":
+    if action.status in ("undone", "no_change"):
         return UndoPlan(action_id, False, "none",
-                        "This action was already undone, so there is nothing to do.",
+                        "This action was already undone, so there is nothing to do."
+                        if action.status == "undone" else
+                        "This was already checked and needed no change, so there is nothing to do.",
                         describe(action, for_owner=True))
     return plan_for(action, _flaggers(conn, action_id))
 
@@ -303,7 +305,7 @@ def plan_for(action: ActionRecord, flagged_by: list[str] | None = None,
         return _email_plan(action, what)
     if action.tool == "calendar.create_event":
         return UndoPlan(action_id, True, "remove_created_event",
-                        "Remove the event the agent created.", what, people)
+                        "Remove the event the AI assistant created.", what, people)
     if action.tool not in CALENDAR_CHANGES:
         return UndoPlan(action_id, False, "none", f"Don't know how to undo '{action.tool}'.", what)
 
@@ -333,7 +335,7 @@ def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str],
             return _fail(action.action_id, plan.explanation)
         if plan.strategy == "already_unsent":
             subject = (action.after or {}).get("subject") or "(no subject)"
-            return UndoResult(action.action_id, "email_unsent", True,
+            return UndoResult(action.action_id, "already_unsent", True,
                               f"The email '{subject}' never went out, so there was nothing "
                               f"to undo.", [])
         if plan.strategy == "email_correction":
@@ -345,10 +347,21 @@ def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str],
         return _fail(action.action_id, f"Undo failed before finishing: {exc}")
 
 
+NOTHING_CHANGED = ("already_unsent", "nothing_to_undo")       # fix types where the undo had nothing to change
+
+
+def undone_status(result: UndoResult) -> str:
+    """"undone" when something was put right, "no_change" when there was nothing to change
+    (so it isn't counted or shown as undone), "undo_failed" when the undo didn't work."""
+    if not result.success:
+        return "undo_failed"
+    return "no_change" if result.fix_type in NOTHING_CHANGED else "undone"
+
+
 def route_undo(conn, action_id: str) -> UndoResult:
     """Undo one action and return what happened. Never raises."""
     action = db.get_action(conn, action_id)
-    if action is None or action.status == "undone":
+    if action is None or action.status in ("undone", "no_change"):
         return _fail(action_id, plan_undo(conn, action_id).explanation)
 
     flagged_by = _flaggers(conn, action_id)
@@ -358,7 +371,7 @@ def route_undo(conn, action_id: str) -> UndoResult:
     result = run_undo(action, plan, flagged_by, state)
     result.action_id = action_id
     db.save_undo_result(conn, result)
-    db.set_action_status(conn, action_id, "undone" if result.success else "undo_failed")
+    db.set_action_status(conn, action_id, undone_status(result))
     if result.success:
         send_fixed_notices(action, result)   # "Sorry, it's fixed!" to whoever's plans changed
     return result

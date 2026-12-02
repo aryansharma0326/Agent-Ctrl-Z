@@ -21,8 +21,10 @@ Tool = Literal[
     "calendar.create_event",
     "email.send",
 ]
-Status = Literal["done", "flagged", "undone", "undo_failed"]
-FixType = Literal["exact_restore", "email_correction", "email_unsent", "group_repair"]
+Status = Literal["done", "flagged", "undone", "undo_failed", "no_change"]  # no_change: an undo
+# found nothing to change (e.g. the email never went out)
+FixType = Literal["exact_restore", "email_correction", "email_unsent", "group_repair",
+                  "already_unsent", "nothing_to_undo"]
 
 
 def now_iso() -> str:

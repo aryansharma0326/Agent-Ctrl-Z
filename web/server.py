@@ -147,6 +147,13 @@ STATUS = {
     "flagged": ("Needs your attention", "warning"),
     "undone": ("Undone", "success"),
     "undo_failed": ("Undo didn't work", "danger"),
+    "no_change": ("Nothing needed", "neutral"),
+}
+EMAIL_STATES = {               # a held email's real state, which beats the log's "done"
+    "held": ("Waiting to send", "warning", "wrote an email (it goes out in a moment):"),
+    "awaiting_approval": ("Waiting for your OK", "warning", "wrote an email (waiting for your OK):"),
+    "stopped": ("Not sent", "neutral", "wrote an email that was never sent:"),
+    "expired": ("Not sent", "neutral", "wrote an email that was never sent:"),
 }
 FIXES = {
     "exact_restore": "Put back exactly as it was",
@@ -193,10 +200,16 @@ def _join(names: list[str]) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
+CALENDAR_CAVEAT = (" That time is free on your calendar. We can't see other people's calendars, "
+                   "so they'll get a note and can tell you if it no longer works for them.")
+
+
 def plain_plan(strategy: str, conflict: str | None, explanation: str, people: int = 0) -> str:
-    """What an undo will do, in everyday words."""
+    """What an undo will do, in everyday words. Says honestly what was checked: the owner's
+    calendar, never the guests' own calendars."""
     if strategy == "exact_restore":
-        return "It goes back exactly as it was: same time, same people."
+        return ("It goes back exactly as it was: same time, same people."
+                + (CALENDAR_CAVEAT if people else ""))
     if strategy == "group_repair":
         why = _names_in(conflict or "").replace(" in that slot", " at that time")
         return (f"It can't simply go back, because {why}. Instead it's moved to the next time "
@@ -239,15 +252,43 @@ def _event(action, which: str) -> dict | None:
                        for a in event.get("attendees") or []]}
 
 
-def brief(action, flags: int = 0) -> dict:
+def _email_state(action) -> tuple[str, str, str] | None:
+    """(label, tone, verb) for an email that is still held or never went out, else None."""
+    if action.tool != "email.send" or action.status not in ("done", "flagged"):
+        return None
+    check = getattr(email_tools, "email_status", None)
+    try:
+        return EMAIL_STATES.get(check(action.target_id)) if callable(check) else None
+    except Exception:
+        return None
+
+
+def _undo_note(conn, action) -> dict | None:
+    """When and how the owner undid it, for the activity list."""
+    if conn is None or action.status not in ("undone", "no_change"):
+        return None
+    results = [r for r in db.list_undo_results(conn, action.action_id) if r.success]
+    if not results:
+        return None
+    last = results[-1]
+    return {"time": last.timestamp, "fix": FIXES.get(last.fix_type, last.fix_type),
+            "nothing": action.status == "no_change"}
+
+
+def brief(action, flags: int = 0, conn=None) -> dict:
     kind, icon = KINDS.get(action.tool, (action.tool, "other"))
     status, tone = STATUS.get(action.status, (action.status, "neutral"))
     subject = (action.after or {}).get("subject") if action.tool == "email.send" else None
     event = action.before or action.after or {}
+    sentence = "Your assistant " + describe(action, for_owner=True)
+    email_state = _email_state(action)
+    if email_state:
+        status, tone, verb = email_state
+        sentence = f"Your assistant {verb} '{subject or '(no subject)'}'"
     return {
         "id": action.action_id, "kind": kind, "icon": icon,
         "title": subject or event.get("summary") or "(no title)",
-        "sentence": "Your assistant " + describe(action, for_owner=True),
+        "sentence": sentence, "undo": _undo_note(conn, action),
         "when": _when(action.before or action.after or {}) if action.tool != "email.send" else "",
         "asked": action.instruction, "time": action.timestamp,
         "status": action.status, "status_label": status, "status_tone": tone,
@@ -320,7 +361,7 @@ def overview() -> dict:
                    "this_week": sum(a.timestamp >= week_ago for a in actions),
                    "undone": sum(a.status == "undone" for a in actions),
                    "emails_waiting": len(waiting_emails())},
-        "recent": [brief(a, counts.get(a.action_id, 0)) for a in reversed(actions)][:6],
+        "recent": [brief(a, counts.get(a.action_id, 0), conn) for a in reversed(actions)][:6],
     }
 
 
@@ -334,7 +375,7 @@ def attention() -> list[dict]:
 def activity() -> list[dict]:
     conn = db.connect()
     counts = _flag_counts(conn)
-    return [brief(a, counts.get(a.action_id, 0)) for a in reversed(db.list_actions(conn))]
+    return [brief(a, counts.get(a.action_id, 0), conn) for a in reversed(db.list_actions(conn))]
 
 
 @app.get("/api/actions/{action_id}")
@@ -345,7 +386,7 @@ def action_detail(action_id: str) -> dict:
         raise HTTPException(404, "That action doesn't exist.")
     item = triage_action(conn, action_id)
     detail = attention_item(conn, item) if item and item.flags else {
-        **brief(action), "flags": [], "recommendation": None, "reason": "",
+        **brief(action, 0, conn), "flags": [], "recommendation": None, "reason": "",
         "plan": (lambda p: {"can_undo": p.can_undo, "fix": FIXES.get(p.strategy, p.strategy),
                             "explanation": plain_plan(p.strategy, p.conflict, p.explanation,
                                                       len(p.will_notify)),
@@ -388,10 +429,13 @@ def keep(action_id: str) -> dict:
 
 
 def plain_summary(plan) -> str:
-    n, people, skipped = len(plan.to_run), len(plan.people), len(plan.skipped)
-    if not n:
-        return "There's nothing to undo here."
+    n, people, skipped = len(plan.changes), len(plan.people), len(plan.skipped)
+    nothing = len(plan.needs_nothing)
+    if not n and not skipped:
+        return ("Nothing here needs undoing." if nothing else "There's nothing to undo here.")
     text = f"{n} {'change' if n == 1 else 'changes'} will be undone"
+    if nothing:
+        text += f", {nothing} {'needs' if nothing == 1 else 'need'} nothing"
     if skipped:
         text += f", {skipped} left alone"
     return text + (f". {people} {'person' if people == 1 else 'people'} will be told it's fixed."
@@ -401,6 +445,7 @@ def plain_summary(plan) -> str:
 def _plan_json(plan) -> dict:
     return {"since": plan.since, "until": plan.until, "fingerprint": plan.fingerprint(),
             "summary": plain_summary(plan), "can_run": bool(plan.to_run),
+            "changes": len(plan.changes),
             "steps": [{"sentence": "Your assistant " + s.what_happened,
                        "fix": FIXES.get(s.strategy, s.strategy), "runs": s.will_run,
                        "explanation": plain_plan(s.strategy, s.plan.conflict if s.plan else None,
@@ -434,9 +479,10 @@ def rollback_run(req: RollbackRequest) -> dict:
     if plan.fingerprint() != req.fingerprint:
         raise HTTPException(409, "Something changed while you were looking. Check the new plan.")
     report = run_rollback(conn, plan)
-    n = len(report.undone)
+    n, nothing = len(report.undone), len(report.nothing_needed)
     told = len(report.told_its_fixed)
     summary = (f"Done: {n} {'change' if n == 1 else 'changes'} undone"
+               + (f", {nothing} needed nothing" if nothing else "")
                + (f", {len(report.failed)} didn't work" if report.failed else "")
                + (f". {told} {'person was' if told == 1 else 'people were'} told it's fixed." if told else "."))
     return {"summary": summary, "failed": [f["details"] for f in report.failed],

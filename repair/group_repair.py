@@ -424,7 +424,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
     cur = ctx.target
     if not cur or cur.get("status") == "cancelled":
         return _noop(action, False,
-                     f"Not repaired: '{title}' no longer exists (it was deleted after the agent "
+                     f"Not repaired: '{title}' no longer exists (it was deleted after the AI assistant "
                      f"moved it). Someone may have removed it on purpose, so it was not "
                      f"re-created automatically.", original_slot=orig)
 
@@ -438,7 +438,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
         a_start, a_end = parse_time(after["start"]), parse_time(after["end"])
         if (c_start, c_end) != (a_start, a_end):
             return _noop(action, False,
-                         f"Not repaired: '{title}' was moved again by a person after the agent's "
+                         f"Not repaired: '{title}' was moved again by a person after the AI assistant's "
                          f"change (it is now at {now_txt}). Undoing would overwrite their edit, "
                          f"so it was left alone for the owner to review.", original_slot=orig)
 
@@ -464,7 +464,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
                        f"still free for everyone, so moving '{title}' back creates zero "
                        f"conflicts.")
         else:
-            details = (f"Exact restore: nobody has reacted to the agent's move and the original "
+            details = (f"Exact restore: nobody has reacted to the AI assistant's move and the original "
                        f"slot ({orig}) is still free for {_all(len(blockers))} attendees, so "
                        f"'{title}' was moved back from {now_txt}.")
         return RepairPlan(action_id=action.action_id, case=CASE_A, success=True,

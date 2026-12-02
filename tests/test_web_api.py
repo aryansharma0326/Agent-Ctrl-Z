@@ -141,3 +141,31 @@ def test_real_account_needs_its_own_password(client, monkeypatch):
     assert anon.post("/api/login", json={"password": "demo"}).status_code == 503
     monkeypatch.setenv("APP_PASSWORD", "s3cret-team")
     assert anon.post("/api/login", json={"password": "s3cret-team"}).status_code == 200
+
+
+def test_held_and_stopped_emails_are_not_shown_as_sent(client, monkeypatch):
+    """Live: an email waiting for approval, and one the owner stopped, both showed as
+    'sent an email … Done' in Activity."""
+    states = {}
+    monkeypatch.setattr(server.email_tools, "email_status", lambda i: states.get(i), raising=False)
+    item = next(a for a in client.get("/api/activity").json() if a["icon"] == "email")
+    target = db.get_action(db.connect(), item["id"]).target_id
+    states[target] = "awaiting_approval"
+    item = next(a for a in client.get("/api/activity").json() if a["id"] == item["id"])
+    assert item["status_label"] == "Waiting for your OK" and "sent" not in item["sentence"]
+    states[target] = "stopped"
+    item = next(a for a in client.get("/api/activity").json() if a["id"] == item["id"])
+    assert item["status_label"] == "Not sent" and "never sent" in item["sentence"]
+
+
+def test_undo_preview_says_what_it_could_and_couldnt_check():
+    text = server.plain_plan("exact_restore", None, "", people=1)
+    assert "free on your calendar" in text and "can't see other people's calendars" in text
+    assert "calendars" not in server.plain_plan("exact_restore", None, "", people=0)
+
+
+def test_undone_items_show_when_and_how_in_activity(client):
+    item = find(client.get("/api/attention").json(), "CS 598 demo prep")
+    assert client.post(f"/api/actions/{item['id']}/undo").json()["success"]
+    row = next(a for a in client.get("/api/activity").json() if a["id"] == item["id"])
+    assert row["status_label"] == "Undone" and row["undo"]["time"] and row["undo"]["fix"]

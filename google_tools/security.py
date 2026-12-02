@@ -326,12 +326,21 @@ def _answers(url: str) -> int | None:
             with urllib.request.urlopen(req, timeout=6) as resp:
                 return resp.status
         except urllib.error.HTTPError as err:
-            if method == "HEAD" and err.code in (403, 405):
-                continue                      # some sites refuse HEAD: try a normal GET
+            if method == "HEAD" and 400 <= err.code < 500:
+                continue                      # some sites (and tunnels like ngrok) refuse a
+                                              # HEAD with a 4xx: try a normal GET before failing
             return err.code
         except Exception:
             return None
     return None
+
+
+def _is_own_app(host: str) -> bool:
+    """True for the host in APP_URL: the Ctrl-Z receipt page. Its Flag links are made by
+    Ctrl-Z itself, so they're not test-opened (through a tunnel like ngrok that test
+    visit can fail even though the page opens fine for people)."""
+    own = (urlparse(os.environ.get("APP_URL", "")).hostname or "").lower()
+    return bool(own) and host == own
 
 
 def check_links(texts: list[str], recipients: list[str]) -> None:
@@ -359,6 +368,8 @@ def check_links(texts: list[str], recipients: list[str]) -> None:
                                  "can't open it. Use a public address (for receipts: set APP_URL), "
                                  "or set CTRLZ_ALLOW_LOCAL_LINKS=1 when rehearsing on one laptop.")
             continue
+        if _is_own_app(host):
+            continue                          # our own receipt page: we made this link
         if _flag("CTRLZ_CHECK_LINKS_ONLINE", using_real_google()):
             status = _answers(url)
             if status is None or status >= 400:
