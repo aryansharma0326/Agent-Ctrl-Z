@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 from core.receipts import describe, send_rollback_notices
 from core.times import parse_iso
-from core.undo_router import (ALREADY_BACK, EDITED_AFTER, UndoPlan, calendar_tools,
+from core.undo_router import (ALREADY_BACK, EDITED_AFTER, UndoPlan, calendar_tools, undone_status,
                                edited_after_agent, plan_for, run_undo)
 from shared import db
 from shared.models import ActionRecord, UndoResult
@@ -33,6 +33,7 @@ from shared.models import ActionRecord, UndoResult
 ROLLBACKABLE = ("done", "flagged", "undo_failed")
 CREATE, CANCEL, UPDATE = "calendar.create_event", "calendar.cancel_event", "calendar.update_event"
 NOTHING = "nothing_to_undo"
+NEEDS_NOTHING = (NOTHING, "already_unsent")   # steps that run but change nothing
 
 
 def _when(stamp: str) -> datetime:
@@ -142,6 +143,15 @@ class RollbackPlan:
         return [s for s in self.steps if not s.will_run]
 
     @property
+    def changes(self) -> list[RollbackStep]:
+        """Steps that will really change something (not the "nothing to do" ones)."""
+        return [s for s in self.to_run if s.strategy not in NEEDS_NOTHING]
+
+    @property
+    def needs_nothing(self) -> list[RollbackStep]:
+        return [s for s in self.to_run if s.strategy in NEEDS_NOTHING]
+
+    @property
     def people(self) -> list[str]:
         return _union([s.will_notify for s in self.to_run])
 
@@ -152,9 +162,15 @@ class RollbackPlan:
             for s in self.steps)
 
     def summary(self) -> str:
-        actions = sum(len(s.action_ids) for s in self.to_run)
-        text = (f"Will undo {len(self.to_run)} change{'s' if len(self.to_run) != 1 else ''} "
+        actions = sum(len(s.action_ids) for s in self.changes)
+        if not self.changes and self.needs_nothing and not self.skipped:
+            n = len(self.needs_nothing)
+            return (f"Nothing to undo: {n} change{'s' if n != 1 else ''} already "
+                    f"need{'' if n != 1 else 's'} nothing. Nobody needs to be told.")
+        text = (f"Will undo {len(self.changes)} change{'s' if len(self.changes) != 1 else ''} "
                 f"({actions} agent action{'s' if actions != 1 else ''})")
+        if self.needs_nothing:
+            text += f", {len(self.needs_nothing)} need nothing"
         if self.skipped:
             text += f", skip {len(self.skipped)}"
         if not self.people:
@@ -173,13 +189,13 @@ def _skip_reason(change: NetChange, plan: UndoPlan) -> str | None:
     if plan.conflict == ALREADY_BACK:
         return "Someone already put it back, so there is nothing to undo."
     if plan.conflict == EDITED_AFTER:
-        return ("A person edited it after the agent, so rolling back would overwrite "
+        return ("A person edited it after the AI assistant, so rolling back would overwrite "
                 "their change. Undo it by hand if you still want to.")
     record = change.record
     if record.tool == CREATE:
         current = calendar_tools.calendar_get(record.target_id)
         if edited_after_agent(current, record.after):
-            return ("A person edited the event the agent created, so removing it could "
+            return ("A person edited the event the AI assistant created, so removing it could "
                     "throw away their change. Remove it by hand if you still want to.")
     return None
 
@@ -193,7 +209,7 @@ def plan_rollback(conn, since: str, until: str | None = None) -> RollbackPlan:
         if change.record is None:
             steps.append(RollbackStep(
                 change.target_id, change.action_ids, what, NOTHING,
-                "The agent created this and later removed it itself, so there's nothing "
+                "The AI assistant created this and later removed it itself, so there's nothing "
                 "to put back.", [], True))
             continue
         try:
@@ -215,12 +231,15 @@ def plan_rollback(conn, since: str, until: str | None = None) -> RollbackPlan:
 @dataclass
 class RollbackReport:
     undone: list[dict] = field(default_factory=list)
+    nothing_needed: list[dict] = field(default_factory=list)
     failed: list[dict] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
     told_its_fixed: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         text = f"Undid {len(self.undone)} change{'s' if len(self.undone) != 1 else ''}"
+        if self.nothing_needed:
+            text += f", {len(self.nothing_needed)} needed nothing"
         if self.failed:
             text += f", {len(self.failed)} failed"
         if self.skipped:
@@ -244,20 +263,25 @@ def run_rollback(conn, plan: RollbackPlan) -> RollbackReport:
             report.skipped.append({**step.to_dict(), "details": step.skip_reason})
             continue
         if step.strategy == NOTHING:
-            result = UndoResult(step.action_ids[-1], "exact_restore", True, step.explanation, [])
+            result = UndoResult(step.action_ids[-1], "nothing_to_undo", True, step.explanation, [])
         else:
             flagged_by = [f.flagged_by for f in flags if f.action_id in step.action_ids]
             result = run_undo(step.record, step.plan, flagged_by)
         for action_id in step.action_ids:
             try:
                 db.save_undo_result(conn, replace(result, action_id=action_id))
-                db.set_action_status(conn, action_id, "undone" if result.success else "undo_failed")
+                db.set_action_status(conn, action_id, undone_status(result))
             except Exception as exc:          # keep going; say what couldn't be saved
                 result = replace(result, details=f"{result.details} (couldn't save: {exc})")
         entry = {**step.to_dict(), "fix_used": result.fix_type, "details": result.details,
                  "notify": result.notify}
-        (report.undone if result.success else report.failed).append(entry)
-        if result.success and step.record is not None:
+        if not result.success:
+            report.failed.append(entry)
+        elif undone_status(result) == "no_change":
+            report.nothing_needed.append(entry)
+        else:
+            report.undone.append(entry)
+        if result.success and step.record is not None and undone_status(result) == "undone":
             fixes.append((step.record, result))
     try:
         report.told_its_fixed = [n["to"] for n in send_rollback_notices(fixes)]

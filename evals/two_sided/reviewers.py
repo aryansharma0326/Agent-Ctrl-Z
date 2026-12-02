@@ -71,8 +71,9 @@ def parse_json(text: str) -> dict:
 # ---------- the AI reviewer ----------
 
 def load_dotenv(path: Path = ROOT / ".env") -> None:
-    """Read KEY=VALUE lines from .env without overriding real environment variables."""
-    if not path.exists():
+    """Read KEY=VALUE lines from .env without overriding real environment variables.
+    Tests set CTRLZ_NO_DOTENV so a real .env can't leak in."""
+    if (os.environ.get("CTRLZ_NO_DOTENV") and path == ROOT / ".env") or not path.exists():
         return
     for line in path.read_text().splitlines():
         line = line.strip()

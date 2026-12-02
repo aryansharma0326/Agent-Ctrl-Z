@@ -37,8 +37,9 @@ RESULTS = HERE / "results"
 
 
 def load_dotenv(path: Path = Path(".env")) -> None:
-    """Read KEY=value lines from .env without overriding real environment variables."""
-    if not path.exists():
+    """Read KEY=value lines from .env without overriding real environment variables.
+    Tests set CTRLZ_NO_DOTENV so a real .env can't leak in."""
+    if (os.environ.get("CTRLZ_NO_DOTENV") and path == Path(".env")) or not path.exists():
         return
     for line in path.read_text().splitlines():
         line = line.strip()

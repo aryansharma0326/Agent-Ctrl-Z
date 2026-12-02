@@ -243,7 +243,8 @@ def test_an_email_that_never_went_out_is_nothing_to_undo_not_a_failure(env, stat
     out = r.route_undo(env.conn, rec.action_id)
     assert out.success and out.notify == [] and env.calls == []       # no fixer was called
     assert "never went out" in out.details
-    assert db.get_action(env.conn, rec.action_id).status == "undone"
+    # nothing was changed, so it isn't shown or counted as "undone"
+    assert db.get_action(env.conn, rec.action_id).status == "no_change"
 
 
 @pytest.mark.parametrize("status", ["held", "awaiting_approval"])

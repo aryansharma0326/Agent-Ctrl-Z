@@ -293,3 +293,15 @@ def test_check_says_whether_corrections_join_the_recipients_thread(home, monkeyp
     lines = []
     live.check(out=lines.append)
     assert any("[ok] can read sent emails' headers" in l for l in lines)
+
+def test_setup_warns_when_claude_desktop_is_open(home, capsys):
+    """Live: setup ran with Claude Desktop open, which then couldn't log anything."""
+    class Stop(Exception):
+        pass
+
+    def stop(*_):
+        raise Stop                                    # only the opening lines matter here
+    with pytest.raises(Stop):
+        live.setup(ask=stop, login=stop, owner_of=lambda: "you@gmail.com",
+                   claude_running=lambda: True)
+    assert "Claude Desktop is open" in capsys.readouterr().out
