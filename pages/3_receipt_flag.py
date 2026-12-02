@@ -7,11 +7,13 @@ Opened as /receipt_flag?action=<id>&who=<email>&token=<signed token>
 """
 import streamlit as st
 
+import ui_theme as ui
 from core.receipts import clean_flag_text, describe, submit_flag, valid_token
 from shared import db
 
 st.set_page_config(page_title="Receipt", page_icon="🧾")
-st.title("What happened to your plans")
+ui.inject_theme()
+ui.page_header("What happened to your plans")
 
 params = st.query_params
 action_id, person, token = params.get("action", ""), params.get("who", ""), params.get("token", "")
@@ -39,18 +41,24 @@ if person not in action.affected_people:
     st.error("This receipt isn't for you.")
     st.stop()
 
-st.write(f"An AI assistant **{describe(action)}**.")
-st.caption("What the owner asked for:")
-st.code(action.instruction, language=None)   # shown verbatim as plain text
+with ui.card("receipt"):
+    st.write(f"An AI assistant **{describe(action)}**.")
+    st.caption("What the owner asked for:")
+    st.code(action.instruction, language=None)   # shown verbatim as plain text
 
 already = [f for f in db.list_flags(conn) if f.action_id == action_id and f.flagged_by == person]
 
+# The badges say only what the messages already tell this person, never the action's own
+# status: "flagged" or "undo failed" would reveal what other people did.
 if action.status == "undone":
+    ui.pills(ui.pill("Fixed", "green"))
     results = db.list_undo_results(conn, action_id)
     st.success("This has been fixed. " + (results[-1].details if results else ""))
 elif already:
+    ui.pills(ui.pill("You flagged this", "accent"))
     st.info("Thanks, you've flagged this. The owner has been told and will review it.")
 elif action.status not in ("done", "flagged"):
+    ui.pills(ui.pill("The owner is on it", "blue"))
     st.warning("The owner is already handling this one.")
 else:
     with st.form("flag"):

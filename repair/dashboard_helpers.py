@@ -14,7 +14,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
-from repair.blast_radius import BlastRadiusResult, score_calendar_action
+from repair.blast_radius import ASK_OWNER, BlastRadiusResult, score_calendar_action
 from repair.timeutil import attendee_emails, human_range, parse_time
 from shared import db
 from shared.models import ActionRecord, Flag, UndoResult
@@ -24,6 +24,9 @@ MAX_REASON_CHARS = 1000
 # Bidi overrides / isolates and zero-width characters can disguise text.
 _INVISIBLE = re.compile("[​-‏‪-‮⁠-⁩﻿]")
 _MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$=:])")
+
+# Streamlit links bare web addresses even when every symbol in them is escaped.
+_WEB_ADDRESS = re.compile(r"(https?)(?=://)|(www)(?=\.)", re.IGNORECASE)
 
 
 def sanitize_untrusted(text: object, max_chars: int = MAX_REASON_CHARS) -> str:
@@ -41,8 +44,10 @@ def sanitize_untrusted(text: object, max_chars: int = MAX_REASON_CHARS) -> str:
 
 def escape_markdown(text: object) -> str:
     """Backslash-escape everything Streamlit markdown would interpret
-    (formatting, links, raw HTML, $LaTeX$)."""
-    return _MD_SPECIAL.sub(r"\\\1", sanitize_untrusted(text, max_chars=10_000))
+    (formatting, links, raw HTML, $LaTeX$). An invisible word joiner inside "https://"
+    and "www." stops a web address (say, in an event title) becoming a clickable link."""
+    clean = _WEB_ADDRESS.sub("\\g<0>\u2060", sanitize_untrusted(text, max_chars=10_000))
+    return _MD_SPECIAL.sub(r"\\\1", clean)
 
 
 # ------------------------------------------------------------------ summaries
@@ -80,6 +85,21 @@ def describe_change(action: ActionRecord) -> tuple[str, str, str]:
         return verb, "(not sent)", describe_email(action.after or {})
     before = describe_event(action.before) if action.before else "(did not exist)"
     return verb, before, describe_event(action.after)
+
+
+def short_time(stamp: object) -> str:
+    """'Nov 28, 8:40 PM' in New York time, or the original text if it isn't a time."""
+    try:
+        t = parse_time(stamp)
+        return f"{t:%b} {t.day}, {t.hour % 12 or 12}:{t:%M %p}"
+    except Exception:
+        return "" if stamp is None else str(stamp)
+
+
+def action_title(action: ActionRecord) -> str:
+    """The event title or email subject. Untrusted: escape it before showing it."""
+    item = action.before or action.after or {}
+    return str(item.get("summary") or item.get("subject") or "").strip()
 
 
 # ------------------------------------------------------------------ blast radius
@@ -152,6 +172,21 @@ def metrics(items: list[DashboardItem]) -> dict[str, int]:
         "Undone": sum(1 for i in items if i.action.status == "undone"),
         "Failed": sum(1 for i in items if i.action.status == "undo_failed"),
     }
+
+
+def high_blast_radius_count(items: list[DashboardItem]) -> int:
+    """How many actions waiting for review have a high blast radius (ask_owner).
+    Actions that can't be scored are left out."""
+    count = 0
+    for item in items:
+        if not item.pending:
+            continue
+        try:
+            result = action_blast_radius(item.action)
+        except Exception:
+            continue
+        count += result is not None and result.tier == ASK_OWNER
+    return count
 
 
 def dismiss_flags(conn, action_id: str) -> None:

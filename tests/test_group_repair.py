@@ -432,7 +432,8 @@ def test_sanitize_untrusted_strips_hidden_characters_and_truncates():
 
 def test_escape_markdown_neutralises_links_html_and_latex():
     out = escape_markdown("[click](http://evil) <img src=x> $x$ **bold**")
-    assert out == r"\[click\]\(http\://evil\) \<img src\=x\> \$x\$ \*\*bold\*\*"
+    # \u2060 (invisible) splits "http" from "://", so Streamlit can't link the bare address
+    assert out == ("\\[click\\]\\(http\u2060" r"\://evil\) \<img src\=x\> \$x\$ \*\*bold\*\*")
 
 
 def test_dashboard_metrics_and_dismiss(seeded, conn):

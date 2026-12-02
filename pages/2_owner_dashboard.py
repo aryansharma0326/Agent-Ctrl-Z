@@ -13,29 +13,24 @@ from __future__ import annotations
 
 import streamlit as st
 
+import ui_theme as ui
 from core.undo_router import route_undo
-from repair.blast_radius import ACT_NOW, ASK_OWNER, HOLD_BRIEFLY
-from repair.dashboard_helpers import (DashboardItem, action_blast_radius, describe_change,
-                                      dismiss_flags, escape_markdown, load_items, metrics,
-                                      preview_state, sanitize_untrusted)
+from repair.dashboard_helpers import (DashboardItem, action_blast_radius, action_title,
+                                      describe_change, dismiss_flags, escape_markdown,
+                                      high_blast_radius_count, load_items, metrics,
+                                      preview_state, sanitize_untrusted, short_time)
 from repair.group_repair import CASE_A, CASE_B, CASE_C, CASE_D, plan_group_repair
 from shared import db
 
 st.set_page_config(page_title="Owner Dashboard", page_icon="🛡️", layout="wide")
+ui.inject_theme()
 
 CASE_LABELS = {
     CASE_A: ("Exact restore", "green"),
-    CASE_B: ("Reschedule to avoid double-booking", "orange"),
+    CASE_B: ("Reschedule to avoid double-booking", "amber"),
     CASE_C: ("Keep group meeting + makeup sync", "violet"),
-    CASE_D: ("No change", "gray"),
+    CASE_D: ("No change", "slate"),
 }
-BLAST_LABELS = {
-    ACT_NOW: ("Low blast radius · act now", "green"),
-    HOLD_BRIEFLY: ("Medium blast radius · 60 s hold", "orange"),
-    ASK_OWNER: ("High blast radius · ask owner", "red"),
-}
-STATUS_LABELS = {"done": "✅ done", "flagged": "🚩 flagged", "undone": "↩️ undone",
-                 "undo_failed": "⚠️ undo failed"}
 
 
 def md(text: object) -> str:
@@ -60,87 +55,103 @@ items = load_items(conn)
 results: dict = st.session_state.setdefault("undo_results", {})
 
 # ------------------------------------------------------------------ header + metrics
-st.title("🛡️ Owner Dashboard")
-st.caption("Everything your AI agent did on your behalf, what people flagged, and a "
-           "least-disruptive way to fix it.")
+ui.page_header("Owner Dashboard",
+               "Everything your AI agent did on your behalf, what people flagged, and a "
+               "least-disruptive way to fix it.")
 
-cols = st.columns(4)
-for col, (label, value) in zip(cols, metrics(items).items()):
-    col.metric(label, value)
+with ui.kpi_row():
+    for label, value in metrics(items).items():
+        st.metric(label, value)
+        if label == "Pending flags":
+            high = high_blast_radius_count(items)
+            st.markdown(ui.kpi_html("High blast-radius", high, "red" if high else "slate"),
+                        unsafe_allow_html=True)      # fixed label and a number, no data
 
 pending = [i for i in items if i.pending]
 reviewed = [i for i in items if i.flags and not i.pending]
 
 tab_pending, tab_reviewed, tab_all = st.tabs(
-    [f"🚩 Needs review ({len(pending)})", f"Reviewed ({len(reviewed)})",
+    [f"Needs review ({len(pending)})", f"Reviewed ({len(reviewed)})",
      f"All actions ({len(items)})"])
 
 
 # ------------------------------------------------------------------ pieces
+def affected_pill(item: DashboardItem) -> str:
+    n = len(item.action.affected_people)
+    return ui.pill(f"{n} {'person' if n == 1 else 'people'} affected", "blue")
+
+
 def render_change(item: DashboardItem) -> None:
     a = item.action
     verb, before, after = describe_change(a)
-    st.markdown(f"**Owner asked:** “{md(a.instruction)}”  \n"
-                f"**Agent:** {md(verb)} ({md(a.tool)}) · {md(a.timestamp)}")
+    title = sanitize_untrusted(action_title(a), max_chars=200)
+    with ui.headline(a.action_id):      # st.text: a title can't become a link
+        st.text(f"{verb}: {title}" if title else verb)
+    st.caption(f"You asked: “{md(a.instruction)}” · {md(a.tool)} · {md(short_time(a.timestamp))}")
     b, arrow, aft = st.columns([10, 1, 10])
-    with b:
+    with b, ui.panel(f"{a.action_id}-before"):
         st.caption("Before")
         st.text(before)
-    arrow.markdown("<div style='text-align:center;padding-top:1.6rem'>→</div>",
+    arrow.markdown('<div class="cz-arrow">→</div>',
                    unsafe_allow_html=True)   # static markup only, no data
-    with aft:
+    with aft, ui.panel(f"{a.action_id}-after"):
         st.caption("After")
         st.text(after)
     if a.affected_people:
-        st.caption("Affected: " + md(", ".join(a.affected_people)))
+        st.caption("Who it affects")
+        st.text(", ".join(a.affected_people))
 
 
-def render_blast_radius(item: DashboardItem) -> None:
-    """Read-only: how far the agent's original action could spread, and why."""
+def render_badges_and_change(item: DashboardItem) -> None:
+    """Badges and the change, then why the action got its blast radius. Read-only."""
+    status = ui.status_pill(item.action.status)
+    br, note = None, "Blast radius: not scored (not a calendar change)"
     try:
         br = action_blast_radius(item.action)
     except Exception as exc:
-        st.caption(f"Blast radius unavailable: {md(exc)}")
-        return
+        note = f"Blast radius unavailable: {md(exc)}"
     if br is None:
-        st.caption("Blast radius: not scored (not a calendar change)")
+        ui.pills(status, affected_pill(item))
+        render_change(item)
+        st.caption(note)
         return
-    label, color = BLAST_LABELS.get(br.tier, (br.tier, "gray"))
-    st.markdown(f":{color}-badge[{label}]  **Score {br.score}** "
-                "· how far the original action reached when the agent made it")
-    with st.expander("Why this blast radius?"):
+    ui.pills(ui.tier_pill(br.tier), ui.pill(f"Score {br.score}"), status, affected_pill(item))
+    render_change(item)
+    with st.expander("Why this blast radius?", icon=":material/radar:"):
+        st.caption("How far the original action reached when the agent made it.")
         for reason in br.reasons or ["Nothing risky found"]:
             st.markdown(f"- {md(reason)}")
 
 
 def render_flags(item: DashboardItem) -> None:
     for f in item.flags:
-        st.markdown(f"🚩 **Flagged by** {md(f.flagged_by)} · {md(f.timestamp)}")
-        st.caption("⚠️ Untrusted external input: shown verbatim, never executed, never "
-                   "sent to the AI.")
-        st.code(sanitize_untrusted(f.reason_text), language="text", wrap_lines=True)
+        with ui.flag_callout(f.flag_id):
+            st.text(f"Flagged by {sanitize_untrusted(f.flagged_by)} · {short_time(f.timestamp)}")
+            st.code(sanitize_untrusted(f.reason_text), language="text", wrap_lines=True)
+            st.caption("Untrusted external input: shown as plain text, never executed, never "
+                       "used to plan the repair.")
 
 
 def render_preview(item: DashboardItem) -> None:
-    with st.expander("🔍 Preview proposed repair (dry run, nothing is changed)"):
+    with st.expander("Dry-run repair preview", icon=":material/preview:"):
         try:
             plan = plan_group_repair(item.action, preview_state(item))
         except Exception as exc:
             st.warning(f"Couldn't build a repair preview: {md(exc)}")
             return
-        label, color = CASE_LABELS.get(plan.case, (plan.case, "gray"))
-        st.markdown(f":{color}-badge[{label}]  "
-                    + ("✅ would fix it" if plan.success else "⏸️ would not change the calendar"))
-        st.write(md(plan.details))
+        ui.pills(ui.pill(*CASE_LABELS.get(plan.case, (plan.case, "slate"))),
+                 ui.pill("Would fix it", "green") if plan.success
+                 else ui.pill("Would not change the calendar"))
+        st.markdown(md(plan.details))
 
-        c1, c2, c3 = st.columns(3)
-        c1.caption("Original slot")
-        c1.text(plan.original_slot or "—")
-        c2.caption("Proposed slot")
-        c2.text(plan.proposed_slot or "—")
-        c3.caption("Calendar write")
-        c3.text({"create": "Create new event", "update": "Update existing event"}
-                .get(plan.operation, "None"))
+        write = {"create": "Create new event", "update": "Update existing event"}
+        facts = [("Original slot", plan.original_slot or "—"),
+                 ("Proposed slot", plan.proposed_slot or "—"),
+                 ("Calendar write", write.get(plan.operation, "None"))]
+        for n, (col, (label, value)) in enumerate(zip(st.columns(len(facts)), facts)):
+            with col, ui.panel(f"{item.action.action_id}-fact-{n}"):
+                st.caption(label)
+                st.text(value)
 
         st.caption("Conflict check at the original time")
         if plan.conflicts:
@@ -153,6 +164,7 @@ def render_preview(item: DashboardItem) -> None:
 
         st.caption("Would notify (only people whose schedule changes)")
         st.text(", ".join(plan.notify) or "Nobody")
+        st.caption("This is only a preview. Nothing changes until you approve the undo.")
 
 
 def render_result(action_id: str) -> None:
@@ -169,16 +181,21 @@ def render_result(action_id: str) -> None:
 # ------------------------------------------------------------------ needs review
 with tab_pending:
     if not pending:
-        st.info("No pending flags. Nice! 🎉")
+        st.info("No pending flags. You're all caught up.")
     for item in pending:
         aid = item.action.action_id
-        with st.container(border=True):
-            render_change(item)
-            render_blast_radius(item)
+        with ui.card(aid):
+            render_badges_and_change(item)
             render_flags(item)
             render_preview(item)
-            approve, dismiss, _ = st.columns([2, 2, 6])
-            if approve.button("↩️ Approve Undo", key=f"approve_{aid}", type="primary"):
+            with st.container(horizontal=True):
+                approve = st.button("Approve Undo", key=f"approve_{aid}", type="primary",
+                                    icon=":material/undo:")
+                dismiss = st.button("Dismiss Flag", key=f"dismiss_{aid}",
+                                    icon=":material/close:",
+                                    help="The agent's action was correct: keep it and "
+                                         "clear the flag.")
+            if approve:
                 with st.spinner("Undoing…"):
                     try:
                         results[aid] = route_undo(conn, aid).to_dict()
@@ -186,8 +203,7 @@ with tab_pending:
                         results[aid] = {"success": False, "fix_type": "router_error",
                                         "details": f"Undo router raised: {exc}",
                                         "notify": [], "new_target_id": None}
-            if dismiss.button("✋ Dismiss Flag", key=f"dismiss_{aid}",
-                              help="The agent's action was correct: keep it and clear the flag."):
+            if dismiss:
                 dismiss_flags(conn, aid)
                 st.toast("Flag dismissed; nothing was undone.")
                 st.rerun()
@@ -198,8 +214,8 @@ with tab_reviewed:
     if not reviewed:
         st.caption("Nothing reviewed yet.")
     for item in reviewed:
-        with st.container(border=True):
-            st.markdown(f"**{STATUS_LABELS.get(item.action.status, md(item.action.status))}**")
+        with ui.card(item.action.action_id):
+            ui.pills(ui.status_pill(item.action.status), affected_pill(item))
             render_change(item)
             render_flags(item)
             for r in item.results:
@@ -213,6 +229,6 @@ with tab_all:
     st.dataframe(
         [{"Time": i.action.timestamp, "Instruction": i.action.instruction,
           "Tool": i.action.tool, "Target": i.action.target_id,
-          "Status": STATUS_LABELS.get(i.action.status, i.action.status),
+          "Status": ui.STATUSES.get(i.action.status, (i.action.status,))[0],
           "Flags": len(i.flags)} for i in items],
         hide_index=True, width="stretch")
