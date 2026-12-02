@@ -231,6 +231,11 @@ class _Context:
     def response(self, person: str) -> Optional[str]:
         return self.responses.get(person) or _rsvp(self.target, person)
 
+    def with_owner(self, people: list[str]) -> list[str]:
+        """people plus the owner: the meeting is on their calendar, so their time counts
+        even when the event doesn't list them (the fake calendar never does)."""
+        return _union(people, [self.owner] if self.owner else [])
+
 
 def _rsvp(event: Optional[dict], person: str) -> Optional[str]:
     """A person's RSVP from either event shape: the app's "responses" dict (fake calendar
@@ -254,25 +259,40 @@ def _is_series(event: Optional[dict]) -> bool:
     return bool(_recurrence_rule(event))
 
 
-def _is_busy(event: dict, person: str, exclude_ids: set[str]) -> bool:
+def _marked_free(event: dict) -> bool:
+    """'Show me as available' in Google (the flat shape keeps it in raw)."""
+    raw = event.get("raw") if isinstance(event.get("raw"), dict) else {}
+    return (event.get("transparency") or raw.get("transparency")) == "transparent"
+
+
+def _is_busy(event: dict, person: str, exclude_ids: set[str],
+             owner: Optional[str] = None) -> bool:
     if event.get("id") in exclude_ids:
         return False
-    if event.get("status") == "cancelled" or event.get("transparency") == "transparent":
+    if event.get("status") == "cancelled" or _marked_free(event):
         return False
-    if person not in attendee_emails(event):
+    listed = person in attendee_emails(event)
+    if not listed and not (person == owner and _owners_own(event, owner)):
         return False
     return _rsvp(event, person) != "declined"
 
 
+def _owners_own(event: dict, owner: str) -> bool:
+    """An event the owner made for themself: they organize it, or it lists nobody (added
+    by hand with no guests; on the fake calendar it has no attendees). An event listing
+    only other people is theirs, not the owner's."""
+    return not attendee_emails(event) or organizer_email(event) == owner
+
+
 def _conflicts(people: list[str], start: datetime, end: datetime, events: list[dict],
-               exclude_ids: set[str]) -> list[Conflict]:
+               exclude_ids: set[str], owner: Optional[str] = None) -> list[Conflict]:
     found = []
     for e in events:
         es, ee = parse_time(e["start"]), parse_time(e["end"])
         if not overlaps(start, end, es, ee):
             continue
         for p in people:
-            if _is_busy(e, p, exclude_ids):
+            if _is_busy(e, p, exclude_ids, owner):
                 found.append(Conflict(person=p, event_id=e.get("id", ""),
                                       summary=_title(e), when=human_range(es, ee),
                                       ends_at=ee.isoformat(timespec="minutes")))
@@ -288,9 +308,11 @@ def _ceil_to_step(dt: datetime) -> datetime:
 
 def find_free_slot(people: list[str], duration: timedelta, earliest: datetime,
                    events: list[dict], exclude_ids: set[str] = frozenset(),
-                   days: int = SEARCH_DAYS) -> Optional[tuple[datetime, datetime]]:
+                   days: int = SEARCH_DAYS,
+                   owner: Optional[str] = None) -> Optional[tuple[datetime, datetime]]:
     """Earliest start >= `earliest` where everyone in `people` is free for `duration`,
-    inside working hours on a weekday. Returns (start, end) or None."""
+    inside working hours on a weekday. Returns (start, end) or None.
+    `owner` is busy during every event on the calendar (see _is_busy)."""
     if duration <= timedelta(0):
         return None
     for d in range(days + 1):
@@ -302,7 +324,7 @@ def find_free_slot(people: list[str], duration: timedelta, earliest: datetime,
             t = earliest
         day_end = datetime.combine(day, WORK_END)
         while t + duration <= day_end:
-            clash = _conflicts(people, t, t + duration, events, set(exclude_ids))
+            clash = _conflicts(people, t, t + duration, events, set(exclude_ids), owner)
             if not clash:
                 return t, t + duration
             # jump past everything that blocked this attempt
@@ -356,19 +378,21 @@ def _plan_cancel(action: ActionRecord, ctx: _Context) -> RepairPlan:
                          f"(id {e.get('id')}). Restoring it again would create a duplicate.",
                          original_slot=orig)
 
-    conflicts = _conflicts(required, o_start, o_end, events, {action.target_id})
+    blockers = ctx.with_owner(required)
+    conflicts = _conflicts(blockers, o_start, o_end, events, {action.target_id}, ctx.owner)
     in_past = ctx.now is not None and o_start < ctx.now
 
     if not conflicts and not in_past:
         return RepairPlan(
             action_id=action.action_id, case=CASE_A, success=True,
             details=(f"Exact restore: nobody booked anything into {orig} after the cancel, so "
-                     f"the original slot is still free for {_all(len(required))} attendees. "
+                     f"the original slot is still free for {_all(len(blockers))} attendees. "
                      f"Putting '{title}' back exactly as it was is the least disruptive fix."),
             notify=notify, operation="create", payload=_clone(before, o_start, o_end),
             original_slot=orig, proposed_slot=orig)
 
-    slot = find_free_slot(required, duration, earliest, events, {action.target_id})
+    slot = find_free_slot(blockers, duration, earliest, events, {action.target_id},
+                          owner=ctx.owner)
     why = (_blocked_text(conflicts) if conflicts
            else f"the original slot ({orig}) is already in the past")
     if slot is None:
@@ -376,7 +400,7 @@ def _plan_cancel(action: ActionRecord, ctx: _Context) -> RepairPlan:
             action_id=action.action_id, case=CASE_B, success=False,
             details=(f"Not repaired: a blind revert would double-book people because {why}, "
                      f"and there is no time in the next {SEARCH_DAYS} days (weekdays, 9 AM–6 PM) "
-                     f"when {_all(len(required))} attendees are free. Nothing was changed; "
+                     f"when {_all(len(blockers))} attendees are free. Nothing was changed; "
                      f"please reschedule '{title}' by hand."),
             conflicts=conflicts, original_slot=orig)
     new = human_range(*slot)
@@ -384,7 +408,7 @@ def _plan_cancel(action: ActionRecord, ctx: _Context) -> RepairPlan:
         action_id=action.action_id, case=CASE_B, success=True,
         details=(f"Rescheduled instead of a blind revert: {why}, so restoring '{title}' at "
                  f"{orig} would double-book them. Re-created it at {new}, the earliest time "
-                 f"{_all(len(required))} attendees are free within working hours (9 AM–6 PM). "
+                 f"{_all(len(blockers))} attendees are free within working hours (9 AM–6 PM). "
                  f"Title, description, meeting link and attendee list are unchanged."),
         notify=notify, operation="create", payload=_clone(before, *slot),
         conflicts=conflicts, original_slot=orig, proposed_slot=new)
@@ -426,7 +450,8 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
     hi = datetime.combine(max(o_start, c_start).date(), time(0)) + timedelta(days=SEARCH_DAYS + 2)
     events = ctx.events(lo, hi)
 
-    conflicts = _conflicts(required, o_start, o_end, events, {action.target_id})
+    blockers = ctx.with_owner(required)
+    conflicts = _conflicts(blockers, o_start, o_end, events, {action.target_id}, ctx.owner)
     accepted = [p for p in others if ctx.response(p) == "accepted"]
     majority = bool(others) and 2 * len(accepted) > len(others)
     in_past = ctx.now is not None and o_start < ctx.now
@@ -440,7 +465,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
                        f"conflicts.")
         else:
             details = (f"Exact restore: nobody has reacted to the AI assistant's move and the original "
-                       f"slot ({orig}) is still free for {_all(len(required))} attendees, so "
+                       f"slot ({orig}) is still free for {_all(len(blockers))} attendees, so "
                        f"'{title}' was moved back from {now_txt}.")
         return RepairPlan(action_id=action.action_id, case=CASE_A, success=True,
                           details=details, notify=others, operation="update",
@@ -463,7 +488,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
                          conflicts=conflicts, original_slot=orig, proposed_slot=now_txt)
         sync_people = ([ctx.owner] if ctx.owner else []) + cant_make
         sync_len = min(duration, MAKEUP_MAX)
-        slot = find_free_slot(sync_people, sync_len, earliest, events)
+        slot = find_free_slot(sync_people, sync_len, earliest, events, owner=ctx.owner)
         who = _names(cant_make)
         if slot is None:
             return RepairPlan(
@@ -487,13 +512,14 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
             conflicts=conflicts, original_slot=orig, proposed_slot=new)
 
     # Case B: few/no reactions yet, original slot blocked -> earliest slot for everyone.
-    slot = find_free_slot(required, duration, earliest, events, {action.target_id})
+    slot = find_free_slot(blockers, duration, earliest, events, {action.target_id},
+                          owner=ctx.owner)
     if slot is None:
         return RepairPlan(
             action_id=action.action_id, case=CASE_B, success=False,
             details=(f"Not repaired: moving '{title}' back would double-book people because "
                      f"{why}, and there is no time in the next {SEARCH_DAYS} days when all "
-                     f"{len(required)} attendees are free. It stays at {now_txt}."),
+                     f"{len(blockers)} attendees are free. It stays at {now_txt}."),
             conflicts=conflicts, original_slot=orig)
     if slot == (c_start, c_end):
         return _noop(action, True,
@@ -509,7 +535,7 @@ def _plan_update(action: ActionRecord, ctx: _Context) -> RepairPlan:
         action_id=action.action_id, case=CASE_B, success=True,
         details=(f"Rescheduled instead of a blind revert: {why}, so moving '{title}' back to "
                  f"{orig} would double-book them. Moved it from {now_txt} to {new}, the earliest "
-                 f"time {_all(len(required))} attendees are free within working hours "
+                 f"time {_all(len(blockers))} attendees are free within working hours "
                  f"(9 AM–6 PM)."),
         notify=others, operation="update", target_id=action.target_id, payload=changes,
         conflicts=conflicts, original_slot=orig, proposed_slot=new)

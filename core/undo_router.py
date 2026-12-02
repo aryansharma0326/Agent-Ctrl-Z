@@ -32,7 +32,7 @@ from core.receipts import describe, send_fixed_notices
 from core.times import parse_iso
 from google_tools import calendar_tools, email_tools
 from google_tools.undo_fixes import restore_calendar, undo_email
-from repair.group_repair import group_repair
+from repair.group_repair import CASE_C, RepairPlan, group_repair, plan_group_repair
 from shared import db
 from shared.models import ActionRecord, UndoResult
 
@@ -82,6 +82,27 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _marked_free(event: dict) -> bool:
+    """'Show me as available' in Google (the flat shape keeps it in raw): blocks nobody."""
+    raw = event.get("raw") if isinstance(event.get("raw"), dict) else {}
+    return (event.get("transparency") or raw.get("transparency")) == "transparent"
+
+
+def _owner_busy(event: dict, owner: str) -> bool:
+    """Does this event take up the owner's time? Yes if it lists them, they organize it,
+    or it lists nobody: an event the owner added for themself by hand, with no guests
+    (on the fake calendar it has no attendees). Not if they declined it. An event
+    listing only other people is theirs, not the owner's."""
+    organizer = event.get("organizer") or ""
+    if isinstance(organizer, dict):
+        organizer = organizer.get("email", "")
+    listed = _emails(event)
+    if listed and owner not in listed and organizer.strip().lower() != owner:
+        return False
+    responses = {str(k).strip().lower(): v for k, v in (event.get("responses") or {}).items()}
+    return responses.get(owner) != "declined"
+
+
 def find_conflict(action: ActionRecord) -> str | None:
     """Why a plain restore would be unsafe, or None if it's safe."""
     before = action.before or {}
@@ -98,15 +119,19 @@ def find_conflict(action: ActionRecord) -> str | None:
     start, end = _time(before["start"]), _time(before["end"])
     if end <= _now():          # putting a meeting back in the past helps nobody
         return ALREADY_PASSED
+    owner = owner_email()
     people = set(_emails(before))
     for event in calendar_tools.calendar_list(before["start"], before["end"]) or []:
-        if event.get("id") == action.target_id or event.get("status") == "cancelled":
+        if (event.get("id") == action.target_id or event.get("status") == "cancelled"
+                or _marked_free(event)):
             continue
         try:
             overlaps = _time(event["start"]) < end and start < _time(event["end"])
         except (KeyError, TypeError, ValueError):
             continue
         clash = people & set(_emails(event))
+        if owner and _owner_busy(event, owner):
+            clash.add(owner)
         if overlaps and clash:
             return f"{', '.join(sorted(clash))} booked '{event.get('summary', 'something')}' in that slot"
     return None
@@ -139,11 +164,17 @@ def _rsvps(action: ActionRecord) -> dict:
     return dict((event or {}).get("responses") or {})
 
 
-def _undo_calendar_change(action: ActionRecord, plan: "UndoPlan",
-                          flagged_by: list[str]) -> UndoResult:
-    state = {"flagged_by": flagged_by, "owner": owner_email(),
-             "now": datetime.now(DEFAULT_TZ).isoformat(timespec="seconds"),
-             "responses": _rsvps(action)}
+def _repair_state(action: ActionRecord, flagged_by: list[str]) -> dict:
+    """What group repair is told about the calendar now. The preview and the undo both
+    use this, so the owner approves the same fix that then runs."""
+    return {"flagged_by": flagged_by, "owner": owner_email(),
+            "now": datetime.now(DEFAULT_TZ).isoformat(timespec="seconds"),
+            "responses": _rsvps(action)}
+
+
+def _undo_calendar_change(action: ActionRecord, plan: "UndoPlan", flagged_by: list[str],
+                          state: dict | None = None) -> UndoResult:
+    state = state or _repair_state(action, flagged_by)
     if plan.strategy == "group_repair":
         result = group_repair(action, state)
         result.details = f"Plain restore skipped because {plan.conflict}. {result.details}"
@@ -171,9 +202,18 @@ class UndoPlan:
     what_happened: str = ""    # e.g. "cancelled 'CS 598 demo prep' (Fri Nov 20, ...)"
     will_notify: list[str] = field(default_factory=list)
     conflict: str | None = None
+    new_time: str | None = None    # group repair: where the event will go instead
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+CALENDAR_CHANGES = ("calendar.cancel_event", "calendar.update_event")
+
+
+def _flaggers(conn, action_id: str) -> list[str]:
+    """Who flagged the action (email addresses only; flag text is never read here)."""
+    return [f.flagged_by for f in db.list_flags(conn) if f.action_id == action_id]
 
 
 def plan_undo(conn, action_id: str) -> UndoPlan:
@@ -187,7 +227,7 @@ def plan_undo(conn, action_id: str) -> UndoPlan:
                         if action.status == "undone" else
                         "This was already checked and needed no change, so there is nothing to do.",
                         describe(action, for_owner=True))
-    return plan_for(action)
+    return plan_for(action, _flaggers(conn, action_id))
 
 
 NEVER_SENT = ("stopped", "expired")
@@ -220,9 +260,44 @@ def _email_plan(action: ActionRecord, what: str) -> UndoPlan:
                     f"correction to the {len(people)} people who got it.", what, people)
 
 
-def plan_for(action: ActionRecord) -> UndoPlan:
+def _repair_outcome(repair: RepairPlan) -> str:
+    """Group repair's dry run, said as what WILL happen."""
+    if not repair.success:
+        return f"Group repair can't fix it on its own, so nothing will change. {repair.details}"
+    if not repair.writes:
+        return f"Group repair will leave the calendar as it is. {repair.details}"
+    if repair.case == CASE_C:
+        return (f"Group repair will keep the meeting where it is and book a makeup sync at "
+                f"{repair.proposed_slot} for {', '.join(repair.notify)}.")
+    if repair.proposed_slot == repair.original_slot:
+        return (f"Group repair found the original time ({repair.original_slot}) free for "
+                f"everyone, so it will be put back there.")
+    return (f"So instead of {repair.original_slot}, group repair will put it at "
+            f"{repair.proposed_slot}, the earliest time everyone is free (weekdays, 9 AM–6 PM).")
+
+
+def _group_repair_plan(action: ActionRecord, conflict: str, what: str,
+                       state: dict) -> UndoPlan:
+    """The preview for a conflicting undo: group repair's own dry run with the same inputs
+    the undo will use, so the owner sees the new time and who will be told."""
+    head = f"A plain restore would be unsafe because {conflict}."
+    try:
+        repair = plan_group_repair(action, state)
+    except Exception as exc:
+        return UndoPlan(action.action_id, True, "group_repair",
+                        f"{head} Group repair will find the least disruptive fix instead "
+                        f"(couldn't work out its plan in advance: {exc}).",
+                        what, action.affected_people, conflict)
+    new_time = repair.proposed_slot if repair.success and repair.writes else None
+    return UndoPlan(action.action_id, True, "group_repair", f"{head} {_repair_outcome(repair)}",
+                    what, list(repair.notify), conflict, new_time)
+
+
+def plan_for(action: ActionRecord, flagged_by: list[str] | None = None,
+             state: dict | None = None) -> UndoPlan:
     """The plan for one action record, logged or combined (e.g. by session rollback).
-    Doesn't look at the database. Never raises."""
+    Doesn't look at the database. Never raises.
+    flagged_by / state: what group repair is told (state comes from _repair_state)."""
     action_id = action.action_id
     what = describe(action, for_owner=True)
     people = action.affected_people
@@ -231,7 +306,7 @@ def plan_for(action: ActionRecord) -> UndoPlan:
     if action.tool == "calendar.create_event":
         return UndoPlan(action_id, True, "remove_created_event",
                         "Remove the event the AI assistant created.", what, people)
-    if action.tool not in ("calendar.cancel_event", "calendar.update_event"):
+    if action.tool not in CALENDAR_CHANGES:
         return UndoPlan(action_id, False, "none", f"Don't know how to undo '{action.tool}'.", what)
 
     try:
@@ -242,9 +317,8 @@ def plan_for(action: ActionRecord) -> UndoPlan:
     else:
         note = ""
     if conflict:
-        return UndoPlan(action_id, True, "group_repair",
-                        f"A plain restore would be unsafe because {conflict}, so group repair "
-                        f"will find the least disruptive fix instead.", what, people, conflict)
+        return _group_repair_plan(action, conflict, what,
+                                  state or _repair_state(action, flagged_by or []))
     return UndoPlan(action_id, True, "exact_restore",
                     "Nothing has changed since, so it will be put back exactly as it was "
                     "(with group repair as a backup if that fails)." + note, what, people)
@@ -252,8 +326,10 @@ def plan_for(action: ActionRecord) -> UndoPlan:
 
 # ---------- the router ----------
 
-def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str]) -> UndoResult:
-    """Carry out a plan with the right fixer. Saves nothing and never raises."""
+def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str],
+             state: dict | None = None) -> UndoResult:
+    """Carry out a plan with the right fixer. Saves nothing and never raises.
+    state: the group-repair inputs the plan was made with (built here if not given)."""
     try:
         if not plan.can_undo:
             return _fail(action.action_id, plan.explanation)
@@ -266,7 +342,7 @@ def run_undo(action: ActionRecord, plan: UndoPlan, flagged_by: list[str]) -> Und
             return undo_email(action)
         if plan.strategy == "remove_created_event":
             return _undo_create(action)
-        return _undo_calendar_change(action, plan, flagged_by)
+        return _undo_calendar_change(action, plan, flagged_by, state)
     except Exception as exc:   # a fixer crashed: report it, never crash the dashboard
         return _fail(action.action_id, f"Undo failed before finishing: {exc}")
 
@@ -284,13 +360,15 @@ def undone_status(result: UndoResult) -> str:
 
 def route_undo(conn, action_id: str) -> UndoResult:
     """Undo one action and return what happened. Never raises."""
-    plan = plan_undo(conn, action_id)
     action = db.get_action(conn, action_id)
     if action is None or action.status in ("undone", "no_change"):
-        return _fail(action_id, plan.explanation)
+        return _fail(action_id, plan_undo(conn, action_id).explanation)
 
-    flagged_by = [f.flagged_by for f in db.list_flags(conn) if f.action_id == action_id]
-    result = run_undo(action, plan, flagged_by)
+    flagged_by = _flaggers(conn, action_id)
+    # one view of the calendar for both the plan and the fix: what was previewed is what runs
+    state = _repair_state(action, flagged_by) if action.tool in CALENDAR_CHANGES else None
+    plan = plan_for(action, flagged_by, state)
+    result = run_undo(action, plan, flagged_by, state)
     result.action_id = action_id
     db.save_undo_result(conn, result)
     db.set_action_status(conn, action_id, undone_status(result))
