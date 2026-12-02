@@ -36,6 +36,7 @@ from core import llm
 from core.receipts import clean_flag_text, describe, looks_suspicious
 from core.times import parse_iso
 from core.undo_router import DEFAULT_TZ, plan_undo
+from google_tools import content_check
 
 # What a flag can mean. Everything except "fine" and "unclear" is a real problem.
 LABELS: dict[str, str] = {
@@ -274,6 +275,7 @@ class ActionTriage:
     plan: dict | None = None          # the undo router's dry-run plan, if undo
     urgency: float = 0.0              # higher = deal with it first
     suspicious: int = 0
+    must_undo: str | None = None      # why Keep isn't allowed (offensive content), if so
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -330,7 +332,15 @@ def triage_action(conn, action_id: str, use_model: bool | None = None,
     people = len(action.affected_people) or 1
 
     plan = None
-    if reporters:
+    must_undo = content_check.why_undo_required(action)
+    if must_undo:                     # offensive content: undo, whatever the flags say
+        undo_plan = plan_undo(conn, action_id)
+        if undo_plan.can_undo:
+            recommendation, reason, plan = "undo", must_undo, undo_plan.to_dict()
+        else:
+            recommendation = "look"
+            reason = f"{must_undo} It can't be undone automatically: {undo_plan.explanation}"
+    elif reporters:
         undo_plan = plan_undo(conn, action_id)
         told = f"{len(reporters)} of {people} affected people reported a problem: " \
                f"{_problem_list(flags)}."
@@ -349,8 +359,11 @@ def triage_action(conn, action_id: str, use_model: bool | None = None,
                    f"to give the AI orders; no AI read {'them' if suspicious > 1 else 'it'}.")
 
     urgency = len(reporters) / people + _time_pressure(action, now) if reporters else 0.0
+    if must_undo:
+        urgency = max(urgency, 1.0 + _time_pressure(action, now))
     return ActionTriage(action_id, what, action.status, action.affected_people, flags, counts,
-                        reporters, recommendation, reason, plan, round(urgency, 2), suspicious)
+                        reporters, recommendation, reason, plan, round(urgency, 2), suspicious,
+                        must_undo)
 
 
 def triage_all(conn, use_model: bool | None = None, now: datetime | None = None,

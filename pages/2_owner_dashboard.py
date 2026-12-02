@@ -15,9 +15,10 @@ import streamlit as st
 
 from core.undo_router import route_undo
 from repair.blast_radius import ACT_NOW, ASK_OWNER, HOLD_BRIEFLY
-from repair.dashboard_helpers import (DashboardItem, action_blast_radius, describe_change,
-                                      dismiss_flags, escape_markdown, load_items, metrics,
-                                      preview_state, sanitize_untrusted)
+from repair.dashboard_helpers import (DashboardItem, MustUndo, action_blast_radius,
+                                      describe_change, dismiss_flags, escape_markdown,
+                                      keep_blocked, load_items, metrics, preview_state,
+                                      sanitize_untrusted)
 from repair.group_repair import CASE_A, CASE_B, CASE_C, CASE_D, plan_group_repair
 from shared import db
 
@@ -186,11 +187,20 @@ with tab_pending:
                         results[aid] = {"success": False, "fix_type": "router_error",
                                         "details": f"Undo router raised: {exc}",
                                         "notify": [], "new_target_id": None}
-            if dismiss.button("✋ Dismiss Flag", key=f"dismiss_{aid}",
-                              help="The agent's action was correct: keep it and clear the flag."):
-                dismiss_flags(conn, aid)
-                st.toast("Flag dismissed; nothing was undone.")
-                st.rerun()
+            blocked = keep_blocked(item.action)
+            if dismiss.button("✋ Dismiss Flag", key=f"dismiss_{aid}", disabled=bool(blocked),
+                              help=("Can't keep this: it contains offensive language. Undo it."
+                                    if blocked else
+                                    "The agent's action was correct: keep it and clear the flag.")):
+                try:
+                    dismiss_flags(conn, aid)
+                except MustUndo as exc:
+                    st.error(str(exc))
+                else:
+                    st.toast("Flag dismissed; nothing was undone.")
+                    st.rerun()
+            if blocked:
+                st.warning(blocked)
             render_result(aid)
 
 # ------------------------------------------------------------------ reviewed

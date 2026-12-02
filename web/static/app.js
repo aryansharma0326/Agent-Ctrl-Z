@@ -224,7 +224,7 @@ function attentionCard(it, inDetail) {
   // Only suspicious messages (someone trying to give the AI orders): no one-click undo
   // here. The owner can still undo it from the details page after reading it.
   const onlySuspicious = it.flags.length > 0 && it.flags.every(f => f.label === "suspicious");
-  const undoHere = it.plan.can_undo && !(onlySuspicious && !inDetail);
+  const undoHere = it.plan.can_undo && (!!it.must_undo || !(onlySuspicious && !inDetail));
   const result = h("div");
   const body = h("div", { class: `card attn r-${it.recommendation}` },
     inDetail ? h("h2", {}, "What people said") : h("div", { class: "attn-head" },
@@ -246,9 +246,12 @@ function attentionCard(it, inDetail) {
       h("button", { class: it.recommendation === "undo" ? "btn btn-primary" : "btn btn-quiet", disabled: !undoHere,
         title: onlySuspicious && !inDetail ? "Read it first: open See details to undo it" : null,
         onclick: e => decide(e, it, "undo", body, result) }, icon("rewind"), "Undo it"),
-      h("button", { class: it.recommendation === "keep" ? "btn btn-primary" : "btn btn-quiet", onclick: e => decide(e, it, "keep", body, result) }, icon("check"), "Keep it"),
+      h("button", { class: it.recommendation === "keep" ? "btn btn-primary" : "btn btn-quiet", disabled: !!it.must_undo,
+        title: it.must_undo ? "Can't keep this: it contains offensive language" : null,
+        onclick: e => decide(e, it, "keep", body, result) }, icon("check"), "Keep it"),
       inDetail ? null : h("a", { class: "linkbtn", href: `/activity/${encodeURIComponent(it.id)}`, "data-link": true }, "See details")),
-    onlySuspicious && !inDetail && it.plan.can_undo ? h("p", { class: "faint" }, "This message looked like someone trying to give the AI orders. Read it first, then undo it from See details if you still want to.") : null,
+    it.must_undo ? h("p", { class: "faint" }, "Keep is off: what the AI assistant wrote contains offensive language. Undo it, and everyone affected gets an apology.") : null,
+    onlySuspicious && !inDetail && it.plan.can_undo && !it.must_undo ? h("p", { class: "faint" }, "This message looked like someone trying to give the AI orders. Read it first, then undo it from See details if you still want to.") : null,
     result);
   return body;
 }

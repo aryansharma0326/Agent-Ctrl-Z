@@ -19,7 +19,7 @@ import streamlit as st
 from core import llm
 from core.flag_triage import SUSPICIOUS, triage_all
 from core.undo_router import route_undo
-from repair.dashboard_helpers import dismiss_flags, escape_markdown, sanitize_untrusted
+from repair.dashboard_helpers import MustUndo, dismiss_flags, escape_markdown, sanitize_untrusted
 from shared import db
 
 st.set_page_config(page_title="Flag inbox", page_icon="📥", layout="wide")
@@ -89,12 +89,22 @@ for item in items:
             with st.spinner("Undoing…"):
                 results[aid] = route_undo(conn, aid).to_dict()
             st.rerun()
-        if keep_col.button("✋ Keep it", key=f"inbox_keep_{aid}",
-                           help="The agent's action was right: keep it and clear the flags.",
+        blocked = getattr(item, "must_undo", None)
+        if keep_col.button("✋ Keep it", key=f"inbox_keep_{aid}", disabled=bool(blocked),
+                           help=("Can't keep this: it contains offensive language. Undo it."
+                                 if blocked else
+                                 "The agent's action was right: keep it and clear the flags."),
                            type="primary" if item.recommendation == "keep" else "secondary"):
-            dismiss_flags(conn, aid)
-            st.toast("Kept. Nothing was undone.")
-            st.rerun()
+            try:
+                dismiss_flags(conn, aid)
+            except MustUndo as exc:
+                st.error(str(exc))
+            else:
+                st.toast("Kept. Nothing was undone.")
+                st.rerun()
+        if blocked:
+            st.caption("Keep is off: what the AI assistant wrote contains offensive language. "
+                       "Undo it, and everyone affected gets an apology.")
 
 for aid, r in list(results.items()):
     (st.success if r["success"] else st.error)(

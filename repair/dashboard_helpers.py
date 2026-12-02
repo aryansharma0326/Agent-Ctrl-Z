@@ -14,6 +14,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
+from google_tools import content_check
 from repair.blast_radius import BlastRadiusResult, score_calendar_action
 from repair.timeutil import attendee_emails, human_range, parse_time
 from shared import db
@@ -154,10 +155,24 @@ def metrics(items: list[DashboardItem]) -> dict[str, int]:
     }
 
 
+class MustUndo(ValueError):
+    """The owner tried to keep an action that has to be undone (offensive content)."""
+
+
+def keep_blocked(action: ActionRecord | None) -> str | None:
+    """Why the owner can't keep this action, or None. Only what the AI assistant wrote
+    counts (content_check.py), never what a flag claims."""
+    return content_check.why_undo_required(action) if action else None
+
+
 def dismiss_flags(conn, action_id: str) -> None:
     """Owner reviewed the flags and decided the agent's action was right
     (Scenario 5 style): mark the action back to 'done' without undoing anything.
-    The flags stay in the table as a record; they are no longer pending."""
+    The flags stay in the table as a record; they are no longer pending.
+    Raises MustUndo if the AI assistant's content was offensive: that has to be undone."""
+    reason = keep_blocked(db.get_action(conn, action_id))
+    if reason:
+        raise MustUndo(reason)
     db.set_action_status(conn, action_id, "done")
 
 

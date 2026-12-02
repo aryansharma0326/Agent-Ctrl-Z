@@ -13,6 +13,8 @@ is held, it gets a score from simple, explainable rules:
                       salary, grades, medical or confidential info
   burst            +2 if the agent already sent 3+ emails in the      an agent stuck in a loop, or one
                       last 30 minutes                                  big send split into small ones
+  offensive        enough to reach "high" (6) if the email has        it lands on the recipient and
+                      profanity or insults (content_check.py, Dec 2)  can't be unsent
 
   score 0-2  low     held 10 seconds  (never 0: an email can't be undone)
   score 3-5  medium  held 60 seconds  (CTRLZ_EMAIL_HOLD_SECONDS)
@@ -34,9 +36,9 @@ import os
 import re
 from datetime import datetime, timedelta, timezone
 
-from google_tools import security
+from google_tools import content_check, security
 
-FACTORS = ("unknown", "recipients", "links", "sensitive", "burst")
+FACTORS = ("unknown", "recipients", "links", "sensitive", "burst", "offensive")
 TIERS = ("low", "medium", "high")
 SENSITIVE_WORDS = ("password", "passcode", "ssn", "social security", "bank account",
                    "routing number", "credit card", "salary", "grades", "medical",
@@ -89,6 +91,7 @@ def factors(to: list[str], subject: str, body: str, *, recent_emails: int = 0,
     text = f"{subject}\n{body}"
     links = security.find_links(text)
     sensitive = [w for w in SENSITIVE_WORDS if re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE)]
+    offensive = content_check.offensive_words(subject, body)
     n = len(people)
     return [
         ("unknown", min(2 * len(unknown), 6),
@@ -101,6 +104,9 @@ def factors(to: list[str], subject: str, body: str, *, recent_emails: int = 0,
         ("burst", 2 if recent_emails >= max_agent_emails() else 0,
          f"{recent_emails} other agent email{'s' if recent_emails != 1 else ''} in the last "
          f"{int(security.window().total_seconds() // 60)} minutes"),
+        # Offensive language on its own is enough for approval, whatever else is true.
+        ("offensive", high_min() if offensive else 0,
+         f"offensive language ({', '.join(offensive)})" if offensive else "no offensive language"),
     ]
 
 

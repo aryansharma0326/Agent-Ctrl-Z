@@ -26,7 +26,7 @@ from zoneinfo import ZoneInfo
 from core.action_log import owner_email
 from core.signing import matches, sign
 from core.times import parse_iso
-from google_tools import email_tools
+from google_tools import content_check, email_tools
 from shared import db
 from shared.models import ActionRecord, Flag, UndoResult
 
@@ -139,9 +139,9 @@ def describe(action: ActionRecord, for_owner: bool = False) -> str:
     owner's own screens and for Claude ("sent an email")."""
     verb = (OWNER_VERBS if for_owner else VERBS).get(action.tool, action.tool)
     if action.tool == "email.send":
-        return f"{verb} '{(action.after or {}).get('subject', '(no subject)')}'"
+        return f"{verb} '{content_check.mask_text((action.after or {}).get('subject', '(no subject)'))}'"
     event = action.before or action.after or {}
-    title = event.get("summary", action.target_id)
+    title = content_check.mask_text(event.get("summary", action.target_id))
     when = _when(action.before or {}) if action.tool != "calendar.create_event" else _when(event)
     text = f"{verb} '{title}'" + (f" ({when})" if when else "")
     if action.tool == "calendar.update_event" and action.after:
@@ -187,9 +187,9 @@ def _headline(action: ActionRecord) -> str:
     """The short form for a subject line, e.g. cancelled 'Demo prep' (the time is in the body)."""
     verb = VERBS.get(action.tool, action.tool)
     if action.tool == "email.send":
-        return f"{verb} '{(action.after or {}).get('subject', '(no subject)')}'"
+        return f"{verb} '{content_check.mask_text((action.after or {}).get('subject', '(no subject)'))}'"
     event = action.before or action.after or {}
-    return f"{verb} '{event.get('summary', action.target_id)}'"
+    return f"{verb} '{content_check.mask_text(event.get('summary', action.target_id))}'"
 
 
 def make_receipts(action: ActionRecord, owner: str | None = None) -> list[dict]:
@@ -205,7 +205,7 @@ def make_receipts(action: ActionRecord, owner: str | None = None) -> list[dict]:
             "subject": f"{name}'s AI assistant {_headline(action)}",
             "body": (f"Hi,\n\n{name}'s AI assistant just {describe(action)}.\n"
                      f"{_personal_note(action, person)}\n"
-                     f"What {name} asked it: \"{action.instruction}\"\n\n"
+                     f"What {name} asked it: \"{content_check.mask_text(action.instruction)}\"\n\n"
                      f"Something wrong for you? Flag it here and {name} will be told "
                      f"(it takes a few seconds):\n{link}\n\n"
                      f"If everything's fine, you can ignore this email.\n\n"
@@ -276,8 +276,9 @@ def fixed_notices(action: ActionRecord, result: UndoResult, owner: str | None = 
         "to": person,
         "subject": f"Fixed: {owner_name()}'s AI assistant {_headline(action)}",
         "body": (f"Hi,\n\nSorry about that! {owner_name()}'s AI assistant {describe(action)}, "
-                 f"and that has now been fixed.\n\nWhat we did: {result.details}\n\n"
-                 f"No action is needed from you."),
+                 f"and that has now been fixed."
+                 + (f" {content_check.MEETING_APOLOGY}" if content_check.introduced(action) else "")
+                 + f"\n\nWhat we did: {result.details}\n\nNo action is needed from you."),
     } for person in result.notify if person != owner]
 
 
