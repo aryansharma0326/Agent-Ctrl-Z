@@ -68,6 +68,23 @@ If a Mac pop-up asks whether Claude may access a folder, click Allow.
 If ctrl-z shows an error, or isn't listed:  python google_tools/live.py logs"""
 
 
+def public_address_problem(url: str) -> str | None:
+    """None if url can be a public https address for the app, else what's wrong. (Seen
+    live, Nov 30: a pasted ngrok address lost its '.ngrok-free.dev', and every receipt
+    was refused as an invalid link.)"""
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https":
+        return "it has to start with https://"
+    if not host or "." not in host:
+        return (f"'{host or url}' has no domain ending; paste the whole address, "
+                "e.g. https://your-name.ngrok-free.dev")
+    if host == "localhost" or host.endswith((".local", ".localhost")) or host.startswith("127."):
+        return "it has to be a public address, not this computer"
+    return None
+
+
 # ---------- .env ----------
 def _parse(line: str) -> tuple[str, str] | None:
     line = line.strip()
@@ -269,9 +286,10 @@ def setup(ask: Callable[[str], str] = input, login: Callable[[], None] = fresh_l
     if ask("   Choose 1 or 2 [1]: ").strip() == "2":
         while True:
             url = ask("   Public address of the app, starting with https:// : ").strip().rstrip("/")
-            if url.startswith("https://") and "localhost" not in url:
+            problem = public_address_problem(url)
+            if problem is None:
                 break
-            print("   It has to be a public https:// address.")
+            print(f"   That doesn't work: {problem}.")
         updates.update(APP_URL=url, CTRLZ_ALLOW_LOCAL_LINKS="0")
     else:
         updates.update(APP_URL=None, CTRLZ_ALLOW_LOCAL_LINKS="1")
@@ -315,7 +333,9 @@ def check(out: Callable[[str], None] = print) -> bool:
     line(bool(values.get("SIGNING_SECRET")), "signing secret is set"
          if values.get("SIGNING_SECRET") else "signing secret missing")
     if values.get("APP_URL"):
-        line(values["APP_URL"].startswith("https://"), f"Flag links open at {values['APP_URL']}")
+        problem = public_address_problem(values["APP_URL"])
+        line(problem is None, f"Flag links open at {values['APP_URL']}" if problem is None
+             else f"APP_URL {values['APP_URL']} won't work ({problem}): run setup")
     else:
         local = values.get("CTRLZ_ALLOW_LOCAL_LINKS") == "1"
         line(local, f"Flag links open on this laptop (http://localhost:{APP_PORT})" if local
