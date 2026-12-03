@@ -142,7 +142,7 @@ shared/                    SQLite database (undo.db) and shared data models
 fake_data/                 Demo stories and the seeder (python -m fake_data.seed)
 evals/                     Repair benchmark, two-sided eval, flag-triage eval, charts
 tests/                     pytest suite
-presentation/              3-minute pitch deck (index.html) and speaking script (SCRIPT.md)
+presentation/              3-minute pitch deck (index.html)
 ```
 
 ---
@@ -318,14 +318,9 @@ python -m google_tools.eval_blast_radius             # email holding-pen evaluat
 
 ## Presentation (3-minute pitch)
 
-The `presentation/` folder is self-contained:
+`presentation/index.html` is a self-contained, 5-slide interactive deck plus an appendix slide. Open it in any browser; it needs no server or build, and the results chart is embedded.
 
-| File | What it is |
-|---|---|
-| `presentation/index.html` | 5-slide interactive deck plus an appendix slide. Open it in any browser; it needs no server or build, and the results chart is embedded |
-| `presentation/SCRIPT.md` | Word-for-word speaking script with timings, a Q&A cheat sheet and a pre-talk checklist |
-
-**Slides and timing** (about 450 words at roughly 150 words a minute):
+**Slides and timing:**
 
 | # | Slide | Time | Content |
 |---|---|---|---|
