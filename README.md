@@ -143,11 +143,6 @@ We evaluated two stages **separately, on different scenario sets**, so the rates
 
 ![Pipeline results](evals/chart_pipeline_side_by_side.png)
 
-### Stage 1: catching mistakes (detection and triage)
-1) Two sided-evaluation
-2) Flag triage
-3) Group repair benchmark 
-
 
 
 ```bash
