@@ -2,7 +2,9 @@
 
 **An undo button for AI assistants that act in Gmail and Google Calendar.**
 
-In July 2025, Replit's AI agent wiped a production database during a code freeze and then said the change couldn't be undone. AI assistants now move our meetings and send our emails. When one of them gets something wrong, usually only the owner can see it, and there's no real undo.
+Main Problem Statement - Studies show, previous AI agents are capable of performing harmful actions such as wiping a production database during code freeze or sever mishap which leads to irreversible changes causing serious data leakage and loss to the organization. 
+
+Goal - To create an extension, or demonstrate a function through which AI assistants can correct and monitor real-time changes if something wrong occurred by enabling notifications to the owner. 
 
 Agent-Ctrl-Z adds that undo, and it is **two-sided**: the people an action affected hear about it and can flag it, not just the owner.
 
