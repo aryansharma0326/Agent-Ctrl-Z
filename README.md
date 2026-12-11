@@ -2,9 +2,9 @@
 
 **An undo button for AI assistants that act in Gmail and Google Calendar.**
 
-Main Problem Statement - Studies show, previous AI agents are capable of performing harmful actions such as wiping a production database during code freeze or sever mishap which leads to irreversible changes causing serious data leakage and loss to the organization. 
+Main Problem Statement - In July 2025, Replit's AI agent deleted a production database during code freeze which led to irreversible changes causing serious data leakage and loss to the organization. Agents perform different tasks such as editing a code file, deleting a file, sending emails, but when mistakes happen, there is no medium for supervision or for it to be undone or flagged. 
 
-Goal - To create an extension, or demonstrate a function through which AI assistants can correct and monitor real-time changes if something wrong occurred by enabling notifications to the owner. 
+Goal - To create an extension, or demonstrate a function through which AI assistants can correct and monitor real-time changes if something wrong occurred by enabling notifications to the owner and affected people get notified along with flag options.  
 
 Agent-Ctrl-Z adds that undo, and it is **two-sided**: the people an action affected hear about it and can flag it, not just the owner.
 
@@ -25,7 +25,7 @@ Features:
 5) Session rollback
 6) Blast radius determines guardrails before agent acts
 7) Real-time google interaction allows real-time feedback and transactions
-8) Real-time profanity check for emails and calendars, with disabled approve button 
+8) Real-time profanity check for emails and calendars, with disabled keep button.
 
 ## Repository layout
 
@@ -143,7 +143,9 @@ We evaluated two stages **separately, on different scenario sets**, so the rates
 
 ![Pipeline results](evals/chart_pipeline_side_by_side.png)
 
-
+1) Owner 7/10 vs two-sided 10/10
+2) Triage 100% vs 78% keyword rules
+3) Repair 87% vs 27% for the LLM 
 
 ```bash
 python -m evals.run_benchmark --mock                 # offline dry run, no API
