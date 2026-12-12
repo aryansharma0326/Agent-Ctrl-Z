@@ -2,7 +2,7 @@
 
 **An undo button for AI assistants that act in Gmail and Google Calendar.**
 
-Main Problem Statement - In July 2025, Replit's AI agent deleted a production database during code freeze which led to irreversible changes causing serious data leakage and loss to the organization. Agents perform different tasks such as editing a code file, deleting a file, sending emails, but when mistakes happen, there is no medium for supervision or for it to be undone or flagged. 
+Main Problem Statement - In July 2025, Replit's AI agent deleted a production database during code freeze which led to irreversible changes causing serious data loss and loss to the organization. Agents perform different tasks such as editing a code file, deleting a file, sending emails, but when mistakes happen, there is no medium for supervision or for it to be undone or flagged. 
 
 Goal - To create an extension, or demonstrate a function through which AI assistants can correct and monitor real-time changes if something wrong occurred by enabling notifications to the owner and affected people get notified along with flag options.  
 
