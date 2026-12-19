@@ -27,6 +27,12 @@ Features:
 7) Real-time google interaction allows real-time feedback and transactions
 8) Real-time profanity check for emails and calendars, with disabled keep button.
 
+### Flow chart
+
+How the agent, the owner and the affected people move through the system, and which module handles each step:
+
+![Agent-Ctrl-Z flow chart](docs/flow_chart.jpg)
+
 ## Repository layout
 
 ```
